@@ -32,7 +32,7 @@ it.skipIf(!paseoBin() || !webHostAvailable() || !htmlFrame)("scales a rendered p
     } finally {
       await connection.close();
     }
-    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, { width: 1440, height: 900 });
+    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, { width: 1440, height: 900 }, "summary");
     page.setDefaultTimeout(12_000);
     await page.goto(`${web.url}/h/${serverId}/plugin/better-paseo/surface/tasks`);
     await allowPlugin(page, 20_000);

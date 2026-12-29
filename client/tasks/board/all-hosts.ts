@@ -62,6 +62,13 @@ export function useConfiguredHosts(): readonly ConfiguredHost[] {
   return use ? use() : NO_HOSTS;
 }
 
+/** Creation must never use the merged board facade, an offline cache or a default host. */
+export function onlineTaskClient(hosts: readonly ConfiguredHost[], id: string): PaseoApi | undefined {
+  if (!id || !hosts.some((host) => host.serverId === id && host.status === "online")) return;
+  try { return hostsApi.getPaseoClient?.(id); }
+  catch { return; }
+}
+
 // --- Borrowed APIs ------------------------------------------------------------
 
 /**

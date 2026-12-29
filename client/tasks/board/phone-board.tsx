@@ -49,10 +49,12 @@ import { FilterSheetBody } from "./filter-sheet";
 import { SearchCoverageItems } from "./search-coverage";
 import { SearchQueryChip } from "./filter-bar";
 import { PhoneSearch } from "./phone-search";
+import { QuickTask } from "./quick-task";
 import { defaultLane, laneAfter, swallowsTap, swipeStep, tabsOverflow, type TabBox } from "./navigation";
 import { useSidebarLane } from "./sidebar-lane";
 import { activeFilterCount, rememberLane, rememberedLane, rememberPhoneLaneOffset, rememberedPhoneLaneOffset, rememberPhoneTabsOffset, rememberedPhoneTabsOffset, resolveBoardParams } from "./params";
-import { sameDetailsBoard, useDetailChat, useDetailReads, useParentTitle } from "./details-sidebar";
+import { sameDetailsBoard, useDetailReads, useParentTitle } from "./details-sidebar";
+import { useDetailChat } from "../cards/detail-chat";
 import { LANE_EMPTY_ICON, sortLabel } from "./strings";
 import { sortsLoadedOnly } from "./sort";
 import { findCard, type BoardController, type BoardLayoutHandlers } from "./use-board";
@@ -109,6 +111,7 @@ export function PhoneBoard(props: {
   const laneIndex = laneOrder.indexOf(lane);
   const [searchOpen, setSearchOpen] = useState(false);
   const [sheet, setSheet] = useState<Sheet>(null);
+  const [quick, setQuick] = useState(false);
   // Counted only while the sheet shows them: a filter pressed on the board does not count every card again.
   const filtersOpen = sheet?.kind === "filters";
   const options = useMemo(() => (filtersOpen ? buildFilterOptions(tasks, board.params, board.hosts.options) : null), [filtersOpen, tasks, board.params, board.hosts.options]);
@@ -389,7 +392,7 @@ export function PhoneBoard(props: {
   const selection = sheet?.kind === "details" ? sheet.selection : NO_SELECTION;
   // The task chosen, on its host: another host's same-id card is not it.
   const detailsCard = selectedCard(board, selection);
-  const chat = useDetailChat(board, detailsCard, true);
+  const chat = useDetailChat(board, detailsCard);
   const back = selection.back[selection.back.length - 1];
   const backId = back?.id;
   const backCard = back ? board.cardOn(back.id, back.host ?? null, back.subagentParentId ?? null) : undefined;
@@ -429,6 +432,7 @@ export function PhoneBoard(props: {
 
   return (
     <View ref={rootRef} collapsable={false} style={{ flex: 1, backgroundColor: colors.surface0 }}>
+      {quick ? <QuickTask board={board} theme={theme} close={() => setQuick(false)} /> : null}
       <View style={{ minHeight: 52, flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 6, paddingRight: 6 }}>
         <RoundButton
           icon="Search"
@@ -472,6 +476,7 @@ export function PhoneBoard(props: {
         ) : null}
         <View style={{ flex: 1 }} />
         <View style={{ flexDirection: "row" }}>
+          <RoundButton icon="Plus" borderless label={strings.quick.title} theme={theme} onPress={() => setQuick(true)} testID="quick-task-open" />
           <RoundButton
             icon={filters.hideSubtasks ? "List" : "Network"}
             iconSize={22}

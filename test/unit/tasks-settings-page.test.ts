@@ -537,6 +537,15 @@ describe("Tasks half of the settings page", () => {
     expect(deviceTasksStore().snapshot().values?.hideSubtasks).toBe(true);
   });
 
+  it("stores the summary-first preference on this device only", async () => {
+    const api = makeSettings();
+    const r = panel(false);
+    expect(bySwitch(r, "Open chat on card click").props["aria-checked"]).toBe(true);
+    await act(async () => bySwitch(r, "Open chat on card click").props.onPress());
+    expect(api.save).not.toHaveBeenCalled();
+    expect(deviceTasksStore().snapshot().values?.chatFirst).toBe(false);
+  });
+
   it("turns off the groups with no active tasks from the board options, on by default", async () => {
     const api = makeSettings();
     const r = panel(false);

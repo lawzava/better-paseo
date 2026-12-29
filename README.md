@@ -884,6 +884,15 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
   collapse, expand or change width, and a lane's count rolls to its new value. Reduced Motion
   turns these off.
 
+### Quick task
+
+Select **+ Quick task** on the board, or press **Q** on desktop and web. In a narrow
+toolbar, look in **More** or **View**. Choose an online host, project and active
+workspace, or **New isolated worktree** for a Git project. Select a provider, model
+and any required mode. Adjust effort if available. Enter an initial prompt and
+select **Start task**. The board stays open with its current filters. If creation
+cannot be confirmed, check the board and workspace before starting another task.
+
 ### Filters, sort and keys
 
 - Filter by host, agent, label, project or workspace. Selecting a project includes all its
@@ -910,7 +919,13 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
 
 ### Card details
 
-A click or tap on a card opens it in the details. With no card chosen, the sidebar shows the lanes'
+On desktop, web and tablets, click or tap a card to open its latest conversation
+and Paseo composer on the board. This can mark the task as read. Select **← Messages**
+for the summary. Turn off **Open chat on card click** in Tasks settings to start
+with the summary on this device. Phones, archived or offline tasks and provider
+subagents start with the summary. Space, H/J/K/L and arrow previews never open chat.
+
+With no card chosen, the sidebar shows the lanes'
 counts after the filters, with the filters summed up beside the total, and groups the board by
 agent, label, project and workspace with their counts; a click on a group filters by it.
 

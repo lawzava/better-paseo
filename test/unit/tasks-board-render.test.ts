@@ -56,6 +56,7 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
       Icon: (props: Props) => React.createElement("Icon", { name: props.name, icon: props.icon, size: props.size, color: props.color }),
       FlatList,
       AgentChat: (props: Props) => React.createElement("AgentChat", props),
+      SettingsSelect: (props: Props) => React.createElement("SettingsSelect", props),
       Modal,
       ScrollView: rn.ScrollView,
       TextInput: rn.TextInput,
@@ -254,7 +255,8 @@ import { APP_SETTINGS_KEY, resetHostAppearanceForTests, setNativeSettingsReaderF
 
 // These tests draw the board on and the archived lane off unless they turn it on
 // (tasks-board-enabled.test.ts covers the board off).
-const DEFAULT_TASKS_SETTINGS = { ...STOCK_SETTINGS, enabled: true, board: { ...STOCK_SETTINGS.board, showArchived: false } };
+// Exercise the summary-first preference in the existing detail layout tests.
+const DEFAULT_TASKS_SETTINGS = { ...STOCK_SETTINGS, enabled: true, board: { ...STOCK_SETTINGS.board, showArchived: false, chatFirst: false } };
 import { resetEnhancerPreferences, updateEnhancerPreferences } from "../../client/preferences";
 import { questionDialogStore } from "../../client/tasks/actions/question-dialog";
 import { SidebarFileBleed } from "../../client/details/file-preview";
@@ -461,6 +463,7 @@ function renderFocusBoard() {
   const bubble = new Set<(event: unknown) => void>();
   const doc = {
     activeElement: null as unknown, body: {}, visibilityState: "visible",
+    querySelectorAll: () => [],
     addEventListener: (type: string, listener: (event: unknown) => void, useCapture?: boolean) => {
       if (type === "keydown") (useCapture ? capture : bubble).add(listener);
     },
@@ -1055,6 +1058,11 @@ describe("Tasks search coverage and centred toolbar", () => {
       const frames = measureHostTree(hostsById(`${prefix}-toolbar`)[0]!, { width: 1600 });
       expect(frames.get(hostsById(`${prefix}-toolbar-search`)[0]!)!.width).toBe(expected);
       expect(frames.get(hostsById(`${prefix}-toolbar-search`)[0]!)!.left).toBe(lanesScroll().props.contentContainerStyle.paddingLeft);
+      const button = frames.get(hostsById("quick-task-open")[0]!)!;
+      const group = frames.get(hostsById(`${prefix}-toolbar-search-group`)[0]!)!;
+      const boundary = frames.get(hostsById(`${prefix}-toolbar-${os === "web" ? "total" : "end"}`)[0]!)!;
+      expect(button.left).toBeGreaterThanOrEqual(group.left + group.width);
+      expect(button.left + button.width).toBeLessThanOrEqual(boundary.left);
       if (os === "web") {
         const filters = hostsById("filter-bar")[0]!;
         expect(measureHostTree(filters, { width: 1600 }).get(hostsById("filter-bar-controls")[0]!)!.left).toBe(lanesScroll().props.contentContainerStyle.paddingLeft);
@@ -2682,6 +2690,117 @@ describe("Tasks board, desktop", () => {
     } finally {
       handle.lanes = saved.lanes;
       handle.byId = saved.byId;
+    }
+  });
+
+  it.each([["web", 1440], ["web", 650], ["ios", 1194], ["android", 600], ["ios", 390]] as const)(
+    "opens chat first on a deliberate card press except on phones (%s %i)", async (os, width) => {
+      host.settings = { ...STOCK_SETTINGS, enabled: true };
+      (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+      await act(async () => { renderer = TestRenderer.create(screen(width === 390)); });
+      layOut(width);
+      const row = cards().find((node) => node.props.card.id === "sample-running")!;
+      await act(async () => row.props.onSelect(row.props.card));
+      expect(openAgent).not.toHaveBeenCalled();
+      if (width !== 390) {
+        expect(hostsById("detail-chat")[0]?.props).toMatchObject({ hostId: "host-1", agentId: "sample-running", composer: { controls: "all" } });
+        await act(async () => hostsById("detail-chat-back")[0]!.props.onPress());
+      }
+      expect(hostsById("detail-chat")).toHaveLength(0);
+      await act(async () => hostsById("detail-chat-open")[0]!.props.onPress());
+      await act(async () => hostsById("detail-chat-open-tab")[0]!.props.onPress());
+      expect(openAgent).toHaveBeenCalledWith({ agentId: "sample-running" });
+    },
+  );
+
+  it("keeps outgoing chat without starting summary reads during sidebar slide-out", async () => {
+    host.settings = { ...STOCK_SETTINGS, enabled: true };
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    const timeline = paseo.agents.ref().timeline;
+    const read = vi.spyOn(timeline, "refetch");
+    vi.spyOn(paseo.agents, "ref").mockReturnValue({ timeline });
+    await act(async () => { renderer = TestRenderer.create(screen(false)); });
+    layOut(1440);
+    const row = cards().find((node) => node.props.card.id === "sample-running")!;
+    await act(async () => row.props.onSelect(row.props.card));
+    expect(hostsById("detail-chat")).toHaveLength(1);
+    read.mockClear();
+    await act(async () => toggleSidebarControl());
+    expect(hostsById("sidebar-slot")[0]!.props["aria-hidden"]).toBe(true);
+    expect.soft(hostsById("detail-chat")).toHaveLength(1);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["summary", "chat"])("does not replay a card click after closing the sidebar from %s", async (page) => {
+    host.settings = { ...STOCK_SETTINGS, enabled: true };
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    finishSidebarCloseImmediately();
+    try {
+      const { key } = renderFocusBoard();
+      const select = async () => {
+        const row = cards().find((node) => node.props.card.id === "sample-running")!;
+        await act(async () => row.props.onSelect(row.props.card));
+        expect(hostsById("detail-chat")).toHaveLength(1);
+      };
+      await select();
+      if (page === "summary") await act(async () => hostsById("detail-chat-back")[0]!.props.onPress());
+      expect(key("]").defaultPrevented).toBe(true);
+      expect(hostsById("details-sidebar")).toHaveLength(0);
+      expect(key("]").defaultPrevented).toBe(true);
+      expect(hostsById("detail-chat")).toHaveLength(0);
+      expect(hostsById("detail-chat-open")).toHaveLength(1);
+      await select();
+    } finally {
+      act(() => renderer?.unmount());
+      renderer = undefined;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the summary and chat switch when resizing across inline, floating and web sheet layouts", async () => {
+    host.settings = { ...STOCK_SETTINGS, enabled: true };
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    finishSidebarCloseImmediately();
+    await act(async () => { renderer = TestRenderer.create(screen(false)); });
+    layOut(1440);
+    const row = cards().find((node) => node.props.card.id === "sample-running")!;
+    await act(async () => row.props.onSelect(row.props.card));
+    await act(async () => hostsById("detail-chat-back")[0]!.props.onPress());
+    for (const width of [900, 650, 1440]) {
+      layOut(width);
+      if (width < 1020) toggleSidebarControl();
+      expect(hostsById("detail-chat")).toHaveLength(0);
+      expect(hostsById("detail-chat-open")).toHaveLength(1);
+    }
+    await act(async () => hostsById("detail-chat-open")[0]!.props.onPress());
+    expect(hostsById("detail-chat")).toHaveLength(1);
+  });
+
+  it("keeps keyboard previews out of chat until an explicit click on that same card", async () => {
+    host.settings = { ...STOCK_SETTINGS, enabled: true };
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    try {
+      const { doc, root, focus, key } = renderFocusBoard();
+      focus("sample-running");
+      for (const move of [" ", "j", "ArrowUp", "l", "ArrowLeft"]) {
+        expect(key(move).defaultPrevented).toBe(true);
+        expect(hostsById("detail-chat")).toHaveLength(0);
+        expect(hostsById("detail-chat-open")).toHaveLength(1);
+      }
+      expect(openAgent).not.toHaveBeenCalled();
+      const row = cards().find((node) => node.props.current)!;
+      await act(async () => row.props.onSelect(row.props.card));
+      expect(hostsById("detail-chat")[0]?.props.agentId).toBe(row.props.card.id);
+      doc.activeElement = { inBoard: true, tagName: "TEXTAREA" };
+      expect(key("ArrowDown").defaultPrevented).toBe(false);
+      expect(key("h").defaultPrevented).toBe(false);
+      doc.activeElement = root;
+      key("j");
+      expect(hostsById("detail-chat")).toHaveLength(0);
+    } finally {
+      act(() => renderer?.unmount());
+      renderer = undefined;
+      vi.unstubAllGlobals();
     }
   });
 
@@ -5122,6 +5241,27 @@ describe("Tasks board, desktop", () => {
     }
   });
 
+  it("opens Quick task with Q only outside text input and does not submit automatically", async () => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    try {
+      const { doc, root, key } = renderFocusBoard();
+      doc.activeElement = { tagName: "TEXTAREA", inBoard: true };
+      expect(key("q").defaultPrevented).toBe(false);
+      doc.activeElement = root;
+      expect(key("q", false, { isComposing: true }).defaultPrevented).toBe(false);
+      expect(key("q").defaultPrevented).toBe(true);
+      expect(hostsById("quick-task-submit")[0]?.props.disabled).toBe(true);
+      expect(key("j").defaultPrevented).toBe(false);
+      expect(openAgent).not.toHaveBeenCalled();
+      await act(async () => hostsById("quick-task-cancel")[0]!.props.onPress());
+      expect(hostsById("quick-task-submit")).toHaveLength(0);
+    } finally {
+      act(() => renderer?.unmount());
+      renderer = undefined;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("lets the host own H/J/K/L only in the active board, even after a rebind or unassignment", async () => {
     const noop = () => () => {};
     const cleanup = contributeTasks({
@@ -5150,8 +5290,8 @@ describe("Tasks board, desktop", () => {
       expect(key("j").preventDefault).not.toHaveBeenCalled();
       act(() => setTasksEnabled(true));
       const moves = () => [...shortcuts.bindings.values()].filter((binding) => binding.when?.scope === "tasks.board");
-      expect(moves().map((binding) => binding.combo).sort()).toEqual(["H", "J", "K", "L"]);
-      expect(shortcuts.handlers.size).toBe(4);
+      expect(moves().map((binding) => binding.combo).sort()).toEqual(["H", "J", "K", "L", "Q"]);
+      expect(shortcuts.handlers.size).toBe(5);
       const dispatch = (combo: string) => {
         const binding = moves().find((item) => item.combo === combo)!;
         const handler = shortcuts.handlers.get(binding.action)!;
@@ -5161,6 +5301,11 @@ describe("Tasks board, desktop", () => {
       };
       const selected = cards().find((card) => card.props.card.id === "sample-running")!.props.card;
       focus(selected.id);
+      expect(key("q").defaultPrevented).toBe(false);
+      dispatch("Q");
+      expect(hostsById("quick-task-submit")).toHaveLength(1);
+      expect(shortcuts.handlers.size).toBe(0);
+      await act(async () => hostsById("quick-task-cancel")[0]!.props.onPress());
       act(() => cards().find((card) => card.props.card.id === selected.id)!.props.onSelect(selected));
       dispatch("J");
       const moved = cards().find((card) => card.props.focused)!.props.card;
@@ -5205,11 +5350,11 @@ describe("Tasks board, desktop", () => {
       act(() => toolbar().props.setMenu("project"));
       expect(shortcuts.handlers.size).toBe(0);
       act(() => toolbar().props.setMenu(null));
-      expect(shortcuts.handlers.size).toBe(4);
+      expect(shortcuts.handlers.size).toBe(5);
       for (const openShortcut of ["Mod+Alt+KeyJ", null]) {
         await act(async () => { await deviceTasksStore().update({ openShortcut }); });
         expect(shortcuts.actions.has("tasks.open")).toBe(false);
-        expect(shortcuts.handlers.size).toBe(4);
+        expect(shortcuts.handlers.size).toBe(5);
       }
       shortcuts.focused = false;
       act(() => renderer!.update(screen(false)));
@@ -5217,12 +5362,12 @@ describe("Tasks board, desktop", () => {
       expect(key("j").preventDefault).not.toHaveBeenCalled();
       shortcuts.focused = true;
       act(() => renderer!.update(screen(false)));
-      expect(shortcuts.handlers.size).toBe(4);
+      expect(shortcuts.handlers.size).toBe(5);
       act(() => setTasksEnabled(false));
       expect(shortcuts.handlers.size).toBe(0);
       expect(shortcuts.actions.size).toBe(0);
       act(() => setTasksEnabled(true));
-      expect(shortcuts.handlers.size).toBe(4);
+      expect(shortcuts.handlers.size).toBe(5);
       layOut(600);
       expect(textOf(toolbar())).not.toContain("↓↑Move");
       act(() => hostsById("toolbar-filters")[0]!.props.onPress());
@@ -6182,7 +6327,7 @@ describe("Tasks board, archived lane switch", () => {
     expect(hostsById("lane-archived")).toHaveLength(0);
     // Full-text search sits beside the input; board visibility controls retain their order.
     const toolbar = renderer!.root.findByType(DesktopToolbar);
-    expect(toolbar.findAll((node) => (node.type as unknown) === "Pressable").map((node) => node.props.testID)).toEqual(["search-full-conversation-toggle", "desktop-toolbar-more", "sidebar-switch"]);
+    expect(toolbar.findAll((node) => (node.type as unknown) === "Pressable").map((node) => node.props.testID)).toEqual(["search-full-conversation-toggle", "quick-task-open", "desktop-toolbar-more", "sidebar-switch"]);
     const end = renderer!.root.find((node) => (node.type as unknown) === "View" && node.props.testID === "filter-bar-end");
     expect(end.findAll((node) => (node.type as unknown) === "Pressable" && /-toggle$/.test(node.props.testID ?? "")).map((node) => node.props.testID)).toEqual(["empty-lanes-toggle", "subtasks-toggle", "archived-lane-toggle"]);
     expect(hostsById("toolbar-archived")).toHaveLength(0);
@@ -6822,6 +6967,14 @@ describe("F2: tablet overlays outside toolbar AX bounds", () => {
     expect(style(overlay).zIndex).toBeGreaterThan(style(bar()).zIndex);
     expect(style(overlay).zIndex).toBeGreaterThan(style(hostsById("tablet-toolbar-backdrop")[0]!).zIndex);
   };
+
+  it.each(["android", "ios"])("%s keeps Quick task beside Search before the flexible summary", async (os) => {
+    mount(os, 800);
+    await act(async () => {});
+    const start = hostsById("tablet-toolbar-start")[0]!;
+    expect(start.children.map((node) => typeof node === "string" ? node : node.props.testID))
+      .toEqual(["tablet-search-toggle", "quick-task-open", "tablet-search-summary"]);
+  });
 
   it.each(["android", "ios"])("%s waits for every anchor layout and mounts only while open", (os) => {
     mount(os);
@@ -7635,7 +7788,7 @@ describe("Tasks board, tablet filters", () => {
     const archived = () => renderer!.root.find((node) => (node.type as unknown) === "Pressable" && node.props.testID === "toolbar-archived");
     // The folded web header keeps the filter bar's order: empty lanes, then the archived lane, then the filters.
     const header = renderer!.root.findByType(DesktopToolbar).findAll((node) => (node.type as unknown) === "Pressable" && node.props.testID !== "sidebar-switch");
-    expect(header.map((node) => node.props.testID)).toEqual(["desktop-search-toggle", "auto-collapse-empty-lanes", "empty-lanes-toggle", "toolbar-archived", "toolbar-filters", "desktop-toolbar-more"]);
+    expect(header.map((node) => node.props.testID)).toEqual(["desktop-search-toggle", "quick-task-open", "auto-collapse-empty-lanes", "empty-lanes-toggle", "toolbar-archived", "toolbar-filters", "desktop-toolbar-more"]);
     expect(textOf(archived())).toBe("");
     expect(archived().find((node) => (node.type as unknown) === "Icon").props.name).toBe("Archive");
     expect(hostsById("archived-lane-toggle")).toHaveLength(0);
@@ -11173,6 +11326,225 @@ it.each((["ios", "android"] as const).flatMap((os) => ["needle", "needle 中文"
   // the tallest rendered child, rather than the mock's default column sum.
   expect(Math.max(...hostChildren(summary).map((child) => frames.get(child)!.height))).toBe(36);
   expect(frames.get(chip)!.height).toBe(36);
+});
+
+describe("Quick task creation", () => {
+  afterEach(() => setHostsApiForTests(null));
+  const field = (name: string) => hostsById(`quick-task-${name}`)[0]!.props;
+  const choose = async (name: string, value: string) => {
+    expect(field(name).options.map((item: { value: string }) => item.value)).toContain(value);
+    await act(async () => field(name).onValueChange(value));
+  };
+  async function draft(fresh = false, controls = true) {
+    const workspace = { id: "ws", workspaceDirectory: "/project/sub", name: "Main", projectId: "prj" };
+    const create = vi.fn(async () => ({ id: "agent" }));
+    const createFresh = vi.fn(async () => ({ id: "new" }));
+    const provider = { provider: "tool", enabled: true, status: "ready",
+      modes: [{ id: "bypass", label: "Bypass", isUnattended: true }, { id: "ask", label: "Ask" }],
+      models: [{ id: "vendor/m", label: "M", provider: "tool", thinkingOptions: [{ id: "high", label: "High" }] }] };
+    const ready = vi.fn(async () => ({ entries: [controls ? provider : {
+      ...provider, modes: undefined, models: [{ id: "vendor/m", label: "M", provider: "tool" }],
+    }] }));
+    const fake = createFakePaseo({}).paseo;
+    const api = {
+      ...fake,
+      projects: { ...fake.projects, list: async () => ({ projects: [{ projectId: "prj", projectDisplayName: "Test", projectRootPath: "/project", projectKind: "git" }] }) },
+      workspaces: {
+        ...fake.workspaces,
+        list: async () => ({ entries: [workspace], pageInfo: { hasMore: false } }),
+        create: createFresh,
+        ref: vi.fn(() => ({ agents: { create } })),
+      },
+      providers: { ...fake.providers, waitForReady: ready },
+    };
+    let remote: unknown = api;
+    let remoteOnline = true;
+    setHostsApiForTests({
+      useHosts: () => ["host-1", "other"].map((serverId) => ({
+        serverId, status: serverId === "other" && !remoteOnline ? "offline" : "online", label: serverId,
+      })),
+      getPaseoClient: (id) => (id === "other" ? remote : paseo) as never,
+    });
+    await act(async () => { renderer = TestRenderer.create(screen(false)); });
+    layOut(1440);
+    await act(async () => field("open").onPress());
+    await choose("host", "other");
+    await choose("project", "prj");
+    await choose("workspace", fresh ? "new" : "ws");
+    expect(ready).toHaveBeenCalledWith({ cwd: fresh ? "/project" : "/project/sub" });
+    await choose("provider", "tool");
+    await choose("model", "vendor/m");
+    if (controls) {
+      expect(field("mode").value).not.toBe("bypass");
+      await choose("mode", "ask");
+      await choose("effort", "high");
+    }
+    act(() => field("prompt").onChangeText("   "));
+    expect(field("submit").disabled).toBe(true);
+    act(() => field("prompt").onChangeText(" Start here "));
+    expect(field("submit").disabled).toBe(false);
+    expect(createFresh).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    return {
+      api, workspace, provider, create, createFresh, ready, replace: () => { remote = paseo; },
+      disconnect() {
+        remoteOnline = false;
+        act(() => renderer!.update(screen(false)));
+      },
+    };
+  }
+  const intent = { config: { provider: "tool/vendor/m", modeId: "ask", thinkingOptionId: "high" }, prompt: "Start here" };
+
+  it("omits mode and effort entirely for a provider that advertises neither", async () => {
+    const { create } = await draft(false, false);
+    expect(hostsById("quick-task-mode")).toHaveLength(0);
+    expect(hostsById("quick-task-effort")).toHaveLength(0);
+    await act(async () => field("submit").onPress());
+    expect(create).toHaveBeenCalledExactlyOnceWith({ config: { provider: "tool/vendor/m" }, prompt: "Start here" });
+  });
+
+  it("cancels the preflight even if provider verification finishes after another modal opens", async () => {
+    const { ready, create, createFresh } = await draft(true);
+    let release!: () => void;
+    const snapshot = await ready();
+    ready.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => { release = done; });
+      return snapshot;
+    });
+    let request!: Promise<void>;
+    await act(async () => { request = field("submit").onPress(); });
+    expect(field("cancel").disabled).toBe(false);
+    await act(async () => field("cancel").onPress());
+    expect(hostsById("quick-task-dialog")).toHaveLength(0);
+    await act(async () => field("open").onPress());
+    act(() => field("prompt").onChangeText("another task"));
+    await act(async () => { release(); await request; });
+    expect(createFresh).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(field("prompt").value).toBe("another task");
+  });
+
+  it("can close an unconfirmed creation and ignores its late success after reopening", async () => {
+    const { create } = await draft();
+    let finish!: () => void;
+    create.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => { finish = done; });
+      return { id: "late" };
+    });
+    let request!: Promise<void>;
+    await act(async () => { request = field("submit").onPress(); });
+    expect(create).toHaveBeenCalledOnce();
+    expect(field("submit").disabled).toBe(true);
+    expect(field("cancel").disabled).toBe(false);
+    expect(field("cancel").accessibilityLabel).toBe("Close");
+    expect(textOf(hostsById("quick-task-dialog")[0]!)).toContain("Check");
+    await act(async () => field("cancel").onPress());
+    await act(async () => field("open").onPress());
+    act(() => field("prompt").onChangeText("another task"));
+    await act(async () => { finish(); await request; });
+    expect(field("prompt").value).toBe("another task");
+    expect(host.toast).not.toHaveBeenCalledWith("Task started", expect.anything());
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("tracks the actual host while a pending create is hidden (disconnect=%s)", async (offline) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible", body: {}, activeElement: null });
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", doc);
+    const page = (state: string) => act(() => {
+      doc.visibilityState = state;
+      doc.dispatchEvent(new Event("visibilitychange"));
+    });
+    try {
+      const { create, disconnect } = await draft();
+      let finish!: () => void;
+      create.mockImplementationOnce(async () => {
+        await new Promise<void>((done) => { finish = done; });
+        return { id: "created" };
+      });
+      let request!: Promise<void>;
+      await act(async () => { request = field("submit").onPress(); });
+      expect(create).toHaveBeenCalledOnce();
+      page("hidden");
+      if (offline) disconnect();
+      await act(async () => { finish(); await request; });
+      page("visible");
+      expect(create).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledWith(intent);
+      if (offline) {
+        expect(textOf(hostsById("quick-task-error")[0]!)).toContain("Could not confirm creation");
+        expect(field("submit").disabled).toBe(true);
+        expect(host.toast).not.toHaveBeenCalledWith("Task started", expect.anything());
+      } else {
+        expect(host.toast).toHaveBeenCalledWith("Task started", { variant: "success" });
+        expect(hostsById("quick-task-error")).toHaveLength(0);
+        expect(hostsById("quick-task-dialog")).toHaveLength(0);
+      }
+    } finally {
+      act(() => renderer?.unmount());
+      renderer = undefined;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports an uncertain outcome and allows closing if a host goes offline during a never-resolving create", async () => {
+    const { createFresh, disconnect } = await draft(true);
+    createFresh.mockImplementationOnce(() => new Promise<never>(() => {}));
+    const submit = field("submit").onPress;
+    await act(async () => { void submit(); });
+    expect(createFresh).toHaveBeenCalledOnce();
+    disconnect();
+    expect(textOf(hostsById("quick-task-error")[0]!)).toContain("Could not confirm creation");
+    expect(field("submit").disabled).toBe(true);
+    expect(field("cancel").disabled).toBe(false);
+    expect(field("cancel").accessibilityLabel).toBe("Close");
+    expect(hostsById("quick-task-reload")).toHaveLength(0);
+    await act(async () => { void submit(); });
+    expect(createFresh).toHaveBeenCalledOnce();
+    await act(async () => field("cancel").onPress());
+    expect(hostsById("quick-task-dialog")).toHaveLength(0);
+  });
+
+  it("submits once to the exact remote workspace without opening a tab", async () => {
+    const { api, workspace, create, createFresh } = await draft();
+    const submit = field("submit").onPress;
+    await act(async () => { submit(); submit(); });
+    expect(api.workspaces.ref).toHaveBeenCalledWith(workspace);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(intent);
+    expect(createFresh).not.toHaveBeenCalled();
+    expect(hostsById("quick-task-submit")).toHaveLength(0);
+    expect(openAgent).not.toHaveBeenCalled();
+  });
+
+  it("bundles the worktree and initial agent and blocks retries after an ambiguous failure", async () => {
+    const { createFresh, create } = await draft(true);
+    createFresh.mockRejectedValueOnce(new Error("lost reply"));
+    const submit = field("submit").onPress;
+    await act(async () => submit());
+    expect(createFresh).toHaveBeenCalledWith({
+      source: { kind: "worktree", projectId: "prj", cwd: "/project", action: "branch-off" },
+      agent: { ...intent, cwd: "/project" },
+    });
+    expect(field("submit").disabled).toBe(true);
+    expect(field("prompt").value).toBe(" Start here ");
+    expect(textOf(hostsById("quick-task-error")[0]!)).toContain("Check");
+    await act(async () => submit());
+    expect(createFresh).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each(["host", "workspace", "provider"])("refuses a stale %s before any writes", async (change) => {
+    const { replace, workspace, provider, create, createFresh } = await draft();
+    if (change === "host") replace();
+    if (change === "workspace") workspace.projectId = "elsewhere";
+    if (change === "provider") provider.enabled = false;
+    await act(async () => field("submit").onPress());
+    expect(create).not.toHaveBeenCalled();
+    expect(createFresh).not.toHaveBeenCalled();
+    expect(hostsById("quick-task-error")).toHaveLength(1);
+  });
 });
 
 describe("the host filter on the desktop bar", () => {

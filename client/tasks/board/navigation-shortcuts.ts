@@ -9,6 +9,7 @@ const MOVES = {
   j: { id: "tasks.next-card", en: "Move to next card", zh: "移到下一张卡片" },
   k: { id: "tasks.previous-card", en: "Move to previous card", zh: "移到上一张卡片" },
   l: { id: "tasks.next-lane", en: "Move to next lane", zh: "移到下一泳道" },
+  q: { id: "tasks.quick-task", en: "Quick task", zh: "快速创建任务" },
 } as const;
 type Move = keyof typeof MOVES;
 
@@ -71,5 +72,6 @@ export function BoardNavigationHandlers({ active, move }: { active: boolean; mov
   hooks!.useActionHandler(MOVES.j.id, () => run("j"), { scope });
   hooks!.useActionHandler(MOVES.k.id, () => run("k"), { scope });
   hooks!.useActionHandler(MOVES.l.id, () => run("l"), { scope });
+  hooks!.useActionHandler(MOVES.q.id, () => run("q"), { scope });
   return null;
 }

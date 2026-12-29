@@ -90,6 +90,8 @@ export function clampWidth(width: number, min: number = SIDEBAR.min): number {
 export type DetailTab = "info" | "messages";
 
 export interface SidebarSelection {
+  /** One request per deliberate press, never restored by history or keyboard previews. */
+  chatRequest?: { hostId: string };
   id: string | null;
   tab: DetailTab;
   /** Earlier cards, newest last, for the back row after a parent or subtask jump. */
@@ -113,12 +115,12 @@ export const NO_SELECTION: SidebarSelection = { id: null, tab: "messages", back:
 
 export type SelectionAction =
   /**
-   * A click or tap on a card: the only way a board card reaches the sidebar.
+   * A click, tap or keyboard preview. Only a deliberate press can request chat.
    * `parent`: the card whose subtask row was pressed, kept to go back to, so
    * a subtask shown from its parent's card has the parent one press away.
    * `subagentParentId`: `string` for a provider subagent, `null` for a real agent.
    */
-  | { type: "click"; id: string; host?: string | null; parent?: string; subagentParentId?: string | null }
+  | { type: "click"; id: string; host?: string | null; parent?: string; subagentParentId?: string | null; chatRequest?: SidebarSelection["chatRequest"] }
   /** A parent or subtask link in the sidebar: shown, the current one kept to go back to. It runs on the host of the card it was pressed on (always a real Paseo agent). */
   | { type: "jump"; id: string }
   | { type: "tab"; tab: DetailTab }
@@ -138,10 +140,11 @@ export function selectionReducer(state: SidebarSelection, action: SelectionActio
         (state.subagentParentId === null) === (subParent === null) &&
         (parent ? state.back.length === 1 && state.back[0]!.id === parent : state.back.length === 0)
       ) {
-        return state;
+        return state.chatRequest === action.chatRequest ? state : { ...state, chatRequest: action.chatRequest };
       }
       return withSelectionIdentity(
-        { id: action.id, tab: "messages", back: parent ? [withHost({ id: parent, tab: "messages" }, host)] : [] },
+        { id: action.id, tab: "messages", back: parent ? [withHost({ id: parent, tab: "messages" }, host)] : [],
+          ...(action.chatRequest ? { chatRequest: action.chatRequest } : {}) },
         host,
         subParent,
       );

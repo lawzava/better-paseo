@@ -43,7 +43,7 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("conversation preview on the
   });
 
   it.each([1600, 390])("supports the embedded composer at width %i", async (width) => {
-    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, { width, height: 900 });
+    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, { width, height: 900 }, "summary");
     const client = await connect(daemon.host);
     const capture = async (name: string) => {
       if (process.env.BP_WEB_HOST_DEBUG) await page.screenshot({ path: path.join(process.env.BP_WEB_HOST_DEBUG, `chat-${width}-${name}.png`) });
@@ -385,7 +385,6 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("conversation preview on the
       await page.goto(`${web.url}/h/${serverId}/plugin/better-paseo/surface/tasks`);
       await allowPlugin(page, 10_000);
       await page.getByTestId(`task-card-${agent.id}`).getByTestId("task-card-title").click({ timeout: 15000 });
-      await page.getByTestId("detail-chat-open").click({ timeout: 10000 });
       const scroll = page.getByTestId("detail-chat").getByTestId("agent-chat-scroll");
       const title = scroll.getByText("2. Build the queue", { exact: true });
       const checklist = scroll.getByText("Tasks", { exact: true });
@@ -421,7 +420,6 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("conversation preview on the
       await page.goto(`${web.url}/h/${serverId}/plugin/better-paseo/surface/tasks`);
       await allowPlugin(page, 10_000);
       await page.getByTestId(`task-card-${agent.id}`).getByTestId("task-card-title").click({ timeout: 20_000 });
-      await page.getByTestId("detail-chat-open").click({ timeout: 10_000 });
       const chat = page.getByTestId("detail-chat");
       const panel = page.getByTestId("sidebar-file-panel");
       for (const [name, content] of [
@@ -491,7 +489,6 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("conversation preview on the
       await page.locator("[data-bcworkdetails]").first().waitFor({ timeout: 15_000 });
       await page.getByTestId("plugin-sidebar-better-paseo-tasks").click();
       await page.getByTestId(`task-card-${agent.id}`).getByTestId("task-card-title").click();
-      await page.getByTestId("detail-chat-open").click();
       const chat = page.getByTestId("detail-chat");
       const row = chat.getByText(/^Work · .*steps/).first();
       await row.click({ timeout: 15_000 });
@@ -618,7 +615,7 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("conversation preview on the
   });
 
   it("only folds Markdown that actually overflows the message preview", async () => {
-    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, { width: 1600, height: 1050 });
+    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, { width: 1600, height: 1050 }, "summary");
     const client = await connect(daemon.host);
     try {
       const create = (title: string, prompt: string) => client.api.agents.create({ config: { provider: "bp-lanes/lanes" }, cwd, title, prompt });
@@ -666,7 +663,6 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("conversation preview on the
       await page.goto(`${web.url}/h/${serverId}/plugin/better-paseo/surface/tasks`);
       await allowPlugin(page, 10_000);
       await page.getByTestId(`task-card-${id}`).click({ timeout: 20_000 });
-      await page.getByTestId("detail-chat-open").click({ timeout: 10_000 });
       const chat = page.getByTestId("detail-chat");
       const reply = chat.getByText(/Export ready/).nth(1);
       await reply.waitFor({ timeout: 15_000 });

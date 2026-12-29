@@ -11,8 +11,9 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("opening a completed card in
   let daemon: PrivateDaemon;
   let browser: Browser;
   let plugin: string;
-  let id: string;
-  const title = "Stored without a prompt";
+  const modes = ["default", "summary"] as const;
+  const ids = { default: "", summary: "" };
+  const titleFor = (mode: typeof modes[number]) => `Stored without a prompt (${mode})`;
 
   beforeAll(async () => {
     web = await serveWebHost();
@@ -25,7 +26,10 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("opening a completed card in
     fs.mkdirSync(cwd);
     const setup = await connect(daemon.host);
     try {
-      id = (await setup.api.agents.create({ config: { provider: "bp-lanes/lanes" }, cwd, title })).id;
+      // Separate closed agents so the first restoration cannot warm the other case.
+      for (const mode of modes) {
+        ids[mode] = (await setup.api.agents.create({ config: { provider: "bp-lanes/lanes" }, cwd, title: titleFor(mode) })).id;
+      }
     } finally {
       await setup.close();
     }
@@ -40,8 +44,11 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("opening a completed card in
     if (plugin) fs.rmSync(plugin, { recursive: true, force: true });
   });
 
-  it("keeps the clicked card in done throughout history restoration", async () => {
-    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, { width: 1800, height: 1050 });
+  it.each(modes)("keeps the clicked card in done throughout history restoration (%s)", async (mode) => {
+    const id = ids[mode];
+    const title = titleFor(mode);
+    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, { width: 1800, height: 1050 },
+      mode === "summary" ? "summary" : undefined);
     const statuses: string[] = [];
     const pending: Array<() => void> = [];
     let holdRestore = true;
@@ -92,7 +99,11 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("opening a completed card in
       await page.waitForTimeout(1500);
       holdRestore = false;
       for (const send of pending.splice(0)) send();
-      await page.getByTestId("detail-title").filter({ hasText: title }).waitFor();
+      if (mode === "summary") await page.getByTestId("detail-title").filter({ hasText: title }).waitFor();
+      else {
+        await page.getByTestId("detail-chat-page").getByText(title, { exact: true }).first().waitFor();
+        await page.getByTestId("detail-chat").waitFor();
+      }
       await card.waitFor();
       expect(await trace.jsonValue()).toEqual(["lane-surface-done"]);
       expect(errors).toEqual([]);

@@ -534,6 +534,15 @@ export function TasksSettingsPanel({ look, theme, side, hostId, layout }: { look
         first
         stacked
       />
+      {look.compact ? null : (
+        <SettingRow
+          title={strings.chatFirst}
+          description={strings.chatFirstHint}
+          control={<Toggle value={values.board.chatFirst} label={strings.chatFirst} look={look}
+            onChange={(chatFirst) => void commit({ ...values, board: { ...values.board, chatFirst } })} />}
+          look={look}
+        />
+      )}
       {/* A phone shows one lane at a time: its lane width has nothing to change there. */}
       {look.compact ? null : (
         <SettingRow

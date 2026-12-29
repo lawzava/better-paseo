@@ -54,6 +54,8 @@ export interface TasksSettingsStrings {
   compactCards: string;
   compactCardsHint: string;
   boardTitle: string;
+  chatFirst: string;
+  chatFirstHint: string;
   doneWindow: string;
   doneWindows: Record<DoneWindow, string>;
   showSubtasks: string;
@@ -153,6 +155,8 @@ export const TASKS_SETTINGS_STRINGS: Readonly<Record<TasksLanguage, TasksSetting
     compactCards: "Use minimal cards on phones",
     compactCardsHint: "Phones draw the Minimal card whatever the density above.",
     boardTitle: "Board",
+    chatFirst: "Open chat on card click",
+    chatFirstHint: "On this device, show the conversation and composer first. Turn off to start with the summary. Keyboard previews always show the summary.",
     doneWindow: "Done lane window",
     doneWindows: { "24h": "Last 24 hours", "7d": "Last 7 days", all: "All" },
     showSubtasks: "Show subtasks",
@@ -248,6 +252,8 @@ export const TASKS_SETTINGS_STRINGS: Readonly<Record<TasksLanguage, TasksSetting
     compactCards: "手机上使用精简卡片",
     compactCardsHint: "手机上无论上面选哪种密度，都按精简卡片显示。",
     boardTitle: "看板",
+    chatFirst: "点击卡片直接打开对话",
+    chatFirstHint: "仅在本设备上优先显示对话和输入框。关闭后先显示摘要。键盘预览始终显示摘要。",
     doneWindow: "已完成默认时间窗口",
     doneWindows: { "24h": "近 24 小时", "7d": "近 7 天", all: "全部" },
     showSubtasks: "显示子任务",

@@ -29,9 +29,9 @@ describe("device Tasks preferences", () => {
     store.load(seed);
     expect(store.snapshot()).toMatchObject({ ready: true, values: seed });
     expect(storage.write).toHaveBeenCalledTimes(1);
-    await store.update({ laneWidth: "wide", hideSubtasks: true });
+    await store.update({ laneWidth: "wide", hideSubtasks: true, chatFirst: false });
     store.load({ ...defaults, showEmptyGroups: false });
-    expect(store.snapshot().values).toEqual({ ...seed, laneWidth: "wide", hideSubtasks: true });
+    expect(store.snapshot().values).toEqual({ ...seed, laneWidth: "wide", hideSubtasks: true, chatFirst: false });
     const restarted = createDeviceTasksStore(storage);
     restarted.load(defaults);
     expect(restarted.snapshot().values).toEqual(store.snapshot().values);
@@ -64,7 +64,7 @@ describe("device Tasks preferences", () => {
   });
 
   it("strips every device edit from a save of unrelated shared settings", () => {
-    const next = { ...DEFAULT_TASKS_SETTINGS, board: { ...DEFAULT_TASKS_SETTINGS.board, hideSubtasks: true, showArchived: false, showEmptyGroups: false, autoCollapseEmptyLanes: true, laneWidth: "wide" as const, doneWindow: "7d" as const } };
+    const next = { ...DEFAULT_TASKS_SETTINGS, board: { ...DEFAULT_TASKS_SETTINGS.board, chatFirst: false, hideSubtasks: true, showArchived: false, showEmptyGroups: false, autoCollapseEmptyLanes: true, laneWidth: "wide" as const, doneWindow: "7d" as const } };
     expect(sharedTasksSettings(next, DEFAULT_TASKS_SETTINGS)).toEqual({ ...DEFAULT_TASKS_SETTINGS, board: { ...DEFAULT_TASKS_SETTINGS.board, doneWindow: "7d" } });
   });
 

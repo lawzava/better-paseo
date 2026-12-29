@@ -48,7 +48,7 @@ function mount(width: number, scale = 1, language: "en" | "zh" = "en", palette: 
     cancelled={cancelled} setCancelled={(value) => { cancelled = value; render(); }} cancelText="Stop search" resumeText="Resume search" stoppedText="Search stopped; results incomplete"
     historyError={historyError} historyFailedText={BOARD_STRINGS[language].historyFailed} retryHistory={retry}
     fullConversation={fullConversation} fullConversationLabel="Full conversation" onFullConversationChange={(value) => { fullConversation = value; render(); }}>
-    <View testID="fixture"><TabletToolbar board={board} theme={palette} width={width} laneWidth={300} searchRef={null} onFilters={() => {}} sidebar={{ open: false, sheet: false, onToggle() {} }} emptyLanes={{ collapsed: false, disabled: false, onToggle() {} }} /></View>
+    <View testID="fixture"><TabletToolbar board={board} theme={palette} width={width} laneWidth={300} searchRef={null} onQuick={() => {}} onFilters={() => {}} sidebar={{ open: false, sheet: false, onToggle() {} }} emptyLanes={{ collapsed: false, disabled: false, onToggle() {} }} /></View>
   </SearchCoverageProvider></TasksTypographyScale>;
   act(() => { renderer = TestRenderer.create(view()); });
   return { board, retry,

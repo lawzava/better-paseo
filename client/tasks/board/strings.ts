@@ -9,6 +9,16 @@ const en = {
   name: "Tasks",
   /** The Command Center item. */
   openBoard: "Open Tasks",
+  quick: {
+    title: "Quick task", host: "Host", project: "Project", workspace: "Workspace", fresh: "New isolated worktree",
+    provider: "Provider", model: "Model", effort: "Effort", mode: "Mode", default: "Provider default", choose: "Select…",
+    prompt: "Initial prompt (required)", submit: "Start task", cancel: "Cancel", close: "Close", loading: "Loading…", pending: "Starting…",
+    offline: "Connect to an online host to start a task.", noProjects: "Add a project on this host first.",
+    noWorkspace: "No active workspace. Open one in this project first.", noModels: "No available models. Check this host’s provider settings.",
+    reload: "Reload options", stale: "Could not verify these choices. Reload the options and select again.",
+    unconfirmed: "The request was sent. Closing won’t cancel it. Check the workspace and board before starting another task.",
+    uncertain: "Could not confirm creation. Check the workspace and board before starting another task.", success: "Task started",
+  },
   lanes: { needs_input: "Waiting", running: "Running", review: "Review", done: "Done", archived: "Archived" } as Record<LaneId, string>,
   /** The phone's tabs: a quarter of 390 each. */
   tabs: { needs_input: "Waiting", running: "Running", review: "Review", done: "Done", archived: "Archived" } as Record<LaneId, string>,
@@ -229,6 +239,16 @@ const en = {
 const zh: typeof en = {
   name: "任务",
   openBoard: "打开任务",
+  quick: {
+    title: "快速创建任务", host: "主机", project: "项目", workspace: "工作区", fresh: "新建隔离的工作树",
+    provider: "提供商", model: "模型", effort: "思考强度", mode: "模式", default: "提供商默认值", choose: "请选择…",
+    prompt: "初始提示词（必填）", submit: "启动任务", cancel: "取消", close: "关闭", loading: "正在加载…", pending: "正在启动…",
+    offline: "请连接在线主机后再启动任务。", noProjects: "请先在此主机上添加项目。",
+    noWorkspace: "没有可用工作区。请先在项目中打开工作区。", noModels: "没有可用模型。请检查主机上的提供商设置。",
+    reload: "重新加载选项", stale: "无法确认当前选项。请重新加载并选择。",
+    unconfirmed: "请求已发送，关闭窗口不会取消创建。请先检查工作区和看板，再启动新任务。",
+    uncertain: "无法确认是否已创建。请先检查工作区和看板，再启动新任务。", success: "任务已启动",
+  },
   lanes: { needs_input: "待输入", running: "运行中", review: "待查看", done: "已完成", archived: "已归档" },
   tabs: { needs_input: "待输入", running: "运行中", review: "待查看", done: "已完成", archived: "已归档" },
   laneEmpty: {

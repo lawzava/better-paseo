@@ -1,7 +1,7 @@
 import { pluginRoot } from "../../components/focus-ring";
 import { selectionWithComposer } from "../../components/selection-actions";
 import { surfaceProps } from "../../components/view-props";
-import React, { useContext, useRef } from "react";
+import React, { useContext, useMemo, useRef, useState } from "react";
 import { Modal, Platform, Pressable, StyleSheet, View, type ViewProps } from "react-native";
 import * as ui from "@getpaseo/plugin/client/ui";
 import { NoComposerContext } from "../../ui/chat-composer";
@@ -11,7 +11,7 @@ import { hoverFill } from "../hover-fill";
 import { SafeInset } from "../../ui/safe-inset";
 import { androidContentBottomPad, useSafeInsets } from "../../details/shell/safe-area";
 import { HOST_FONT as F, TaskText as Text } from "../typography";
-import { openOnHost, type TaskCard, type TaskHost } from "../model";
+import { openOnHost, searchMessageKey, type TaskCard, type TaskHost } from "../model";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { BoardTips, tipProps } from "./card-hints";
 import type { TaskTokens } from "./tokens";
@@ -22,6 +22,21 @@ const sidebarPreview = { dataSet: { bcdetailchat: "" } } as unknown as ViewProps
 export function chatTarget(card: TaskCard, boardHost?: string) {
   if (!boardHost || card.archived || card.subagent || card.host?.online === false) return;
   return card.host?.id ?? boardHost;
+}
+
+/** Owned by the layout, not the sidebar: resizing or reopening it must not replay a press. */
+export function useDetailChat(board: { hostId: string; visible: boolean }, card: TaskCard | undefined, request?: { hostId: string }) {
+  const host = card ? chatTarget(card, board.hostId) : undefined;
+  const target = host && card ? searchMessageKey(card) : null;
+  const [choice, select] = useState(() => ({ request, selected: request && request.hostId === host ? target : null }));
+  // Reset during render, not in an effect: a keyboard preview must never mount AgentChat.
+  if (choice.request !== request) select({ request, selected: request && request.hostId === host ? target : null });
+  else if (choice.selected !== null && choice.selected !== target) select({ request, selected: null });
+  return useMemo(() => ({
+    host: board.visible ? host : undefined,
+    preview: choice.selected !== null && choice.selected === target,
+    setPreview: (open: boolean) => select({ request, selected: open ? target : null }),
+  }), [board.visible, host, choice, request, target]);
 }
 
 interface LinkProps {

@@ -28,6 +28,8 @@ import { BoardNavigationHandlers, hostOwnsNavigation, isBoardMoveKey, useBoardNa
 import { menuChrome } from "../../ui/menu/menu-model";
 import { DetailsSidebar } from "./details-sidebar";
 import { selectedCard, selectionReady, useSelectionGone } from "./selected-card";
+import { chatTarget, useDetailChat } from "../cards/detail-chat";
+import { QuickTask } from "./quick-task";
 import { SidebarFileBleed } from "../../details/file-preview";
 import { BoardTips, tipProps } from "../cards/card-hints";
 import { LaneMotionLayer, LaneMotionProvider, scrollNode, useLaneCovered, useLaneMotion, useLaneTarget } from "./lane-motion";
@@ -157,6 +159,8 @@ export function DesktopBoard(props: {
 }) {
   const { screen, rootRef } = props;
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [quick, setQuick] = useState(false);
+  const openQuick = useCallback(() => { setFiltersOpen(false); setQuick(true); }, []);
   // The controls (toolbar, filter bar, filter panel) follow the board at once.
   // While the filter panel is open, the lanes, their motion and the sidebar
   // behind it take a change once its switch has slid: a switch that adds or
@@ -490,8 +494,10 @@ export function DesktopBoard(props: {
     (card: TaskCard, preview = false, parent?: string) => {
       if (!preview) setFocus(null);
       const subParent = card.subagent ? card.parent?.id ?? "" : null;
-      dispatch({ type: "click", id: card.id, host: hostKeyOf(card), parent, subagentParentId: subParent });
       const now = latest.current;
+      const hostId = !preview && now.live.settings.board.chatFirst !== false ? chatTarget(card, now.live.hostId) : undefined;
+      dispatch({ type: "click", id: card.id, host: hostKeyOf(card), parent, subagentParentId: subParent,
+        chatRequest: hostId ? { hostId } : undefined });
       if (!now.open) setShown("card");
       if (!now.narrow && now.preferred) return;
       if (sheetModeRef.current) {
@@ -586,7 +592,7 @@ export function DesktopBoard(props: {
   // Keys on web: navigation, preview, search and the toolbar's switches. Only
   // while the board is on screen and focus is not somewhere else in the app.
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof document === "undefined" || !board.visible) return;
+    if (Platform.OS !== "web" || typeof document === "undefined" || !board.visible || quick) return;
     const chatPanelOpen = () => (rootRef.current as unknown as HTMLElement | null)
       ?.querySelector?.('[data-bcdetailchat] [data-testid="details-layer"]');
     const onKey = (event: KeyboardEvent, ownsActivation = false) => {
@@ -665,6 +671,7 @@ export function DesktopBoard(props: {
       const key = event.key.toLowerCase();
       if (!event.shiftKey && !event.isComposing && !now.menu) {
         const actions: Record<string, (() => void) | null> = {
+          q: key === "q" && !hostOwnsNavigation() && !filtersOpen && !root?.querySelector?.('[data-testid="desktop-more-menu"]') ? openQuick : null,
           "]": now.toggleSidebar,
           ",": tasksSettingsOpener(),
           e: now.emptyLanesSwitch.disabled ? null : now.emptyLanesSwitch.onToggle,
@@ -750,7 +757,7 @@ export function DesktopBoard(props: {
       document.removeEventListener("keydown", onCaptureKey, true);
       document.removeEventListener("keydown", onKey);
     };
-  }, [board.visible, rootRef, showCard, keyTarget, navigate]);
+  }, [board.visible, rootRef, showCard, keyTarget, navigate, quick, openQuick, filtersOpen]);
 
   const breathing = useBreathing(!tasks.ready && board.visible);
   const reduced = useReducedMotion();
@@ -792,6 +799,9 @@ export function DesktopBoard(props: {
     dispatch({ type: "clear" });
     setShown(null);
   }, []);
+  const tabs = !inSheet || touch || !!selection.chatRequest;
+  // Closing drops the embed but keeps the request consumed and the web sheet tabbed.
+  const chat = useDetailChat(board, open && tabs ? selectedCard(board, selection) : undefined, selection.chatRequest);
   const sidebar = (
     <DetailsSidebar
       board={board}
@@ -803,7 +813,8 @@ export function DesktopBoard(props: {
       touch={touch}
       stats={!(inSheet && selection.id !== null)}
       scrollAll={inSheet}
-      tabs={!inSheet || touch}
+      tabs={tabs}
+      chat={chat}
       sheetToggle={inSheet ? sheetToggle : undefined}
       onSheetClose={inSheet ? closeSheet : undefined}
     />
@@ -828,12 +839,15 @@ export function DesktopBoard(props: {
         if (searchRef.current?.isFocused() && String(event.nativeEvent.target) !== String(findNodeHandle(searchRef.current))) searchRef.current.blur();
         return false;
       } : undefined}>
-      {navigationReady ? <BoardNavigationHandlers active={live.visible && !menu && !filtersOpen} move={(key) => {
+      {quick ? <QuickTask board={live} theme={theme} close={() => setQuick(false)} /> : null}
+      {navigationReady ? <BoardNavigationHandlers active={live.visible && !menu && !filtersOpen && !quick} move={(key) => {
         const target = keyTarget();
         if (!target || target.root?.querySelector?.('[data-testid="desktop-more-menu"]')) return false;
+        if (key === "q") { openQuick(); return true; }
         return navigate(key, target);
       }} /> : null}
       {touch ? <TabletToolbar
+        onQuick={openQuick}
         board={live}
         theme={theme}
         width={boardWidth}
@@ -844,6 +858,7 @@ export function DesktopBoard(props: {
         sidebar={sidebarToggle}
         emptyLanes={emptyLanesSwitch}
       /> : <DesktopToolbar
+        onQuick={openQuick}
         board={live}
         theme={theme}
         searchRef={searchRef}
@@ -1166,6 +1181,12 @@ function SidebarColumn(props: {
   const reduced = useReducedMotion();
   const [dragging, setDragging] = useState(false);
   const [mounted, setMounted] = useState(props.open);
+  // Slide out the last open view, not the reset summary and its timeline reads.
+  const outgoing = useRef<React.ReactNode>(null);
+  useLayoutEffect(() => {
+    if (props.open) outgoing.current = props.children;
+    else if (!mounted) outgoing.current = null;
+  }, [props.open, props.children, mounted]);
   const liveWidth = useRef(new Animated.Value(props.width)).current;
   const progress = useRef(new Animated.Value(reduced && props.open ? 1 : 0)).current;
   if (props.open && !mounted) setMounted(true);
@@ -1354,7 +1375,7 @@ function SidebarColumn(props: {
         isDark={taskTokens(props.theme).isDark} shadow testID="tasks-sidebar" /> : null}
       {handle}
       {/* A file the details open covers the column edge to edge; the handle stays above it. */}
-      <SidebarFileBleed insets={pad}>{props.children}</SidebarFileBleed>
+      <SidebarFileBleed insets={pad}>{props.open ? props.children : outgoing.current}</SidebarFileBleed>
     </Animated.View>
   );
   return (

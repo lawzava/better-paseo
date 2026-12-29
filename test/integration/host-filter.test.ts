@@ -319,7 +319,6 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("the host filter, in the rea
       const card = page.getByTestId(`task-card-${agentId}`);
       await card.waitFor({ timeout: 120_000 });
       await card.click();
-      await page.getByTestId("detail-chat-open").click({ timeout: 10_000 });
       const chat = page.getByTestId("detail-chat");
       const link = chat.getByRole("link", { name: path.join(remoteCwd, report), exact: true });
       await link.waitFor({ timeout: 30_000 });

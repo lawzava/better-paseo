@@ -128,7 +128,7 @@ export function useDeviceTasksPreferences(settings: TasksSettings | null, option
       ...settings,
       board: {
         ...settings.board,
-        ...(local ? { hideSubtasks: local.hideSubtasks, showArchived: local.showArchived, autoCollapseEmptyLanes: local.autoCollapseEmptyLanes, showEmptyGroups: local.showEmptyGroups, laneWidth: local.laneWidth } : {}),
+        ...(local ? { hideSubtasks: local.hideSubtasks, showArchived: local.showArchived, autoCollapseEmptyLanes: local.autoCollapseEmptyLanes, chatFirst: local.chatFirst, showEmptyGroups: local.showEmptyGroups, laneWidth: local.laneWidth } : {}),
       },
       sidebar: { count: sidebarCount },
     };

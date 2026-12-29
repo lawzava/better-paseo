@@ -19,7 +19,7 @@ describe("tasks settings", () => {
       density: "standard",
       card: { ...CARD_PRESETS.standard.fields, labelLimit: "2" },
       mobile: { compactCards: false },
-      board: { doneWindow: "7d", hideSubtasks: false, laneWidth: "default", showArchived: true, showEmptyGroups: true, autoCollapseEmptyLanes: false },
+      board: { doneWindow: "7d", hideSubtasks: false, laneWidth: "default", showArchived: true, showEmptyGroups: true, autoCollapseEmptyLanes: false, chatFirst: true },
       sidebar: { count: "all" },
     });
   });
@@ -71,7 +71,8 @@ describe("tasks settings", () => {
     expect(parsed.density).toBe("standard");
     expect(parsed.card.provider).toBe(false);
     expect(parsed.card.labelLimit).toBe("2");
-    expect(parsed.board).toEqual({ doneWindow: "7d", hideSubtasks: false, laneWidth: "default", showArchived: true, showEmptyGroups: true, autoCollapseEmptyLanes: false });
+    expect(parsed.board).toEqual({ doneWindow: "7d", hideSubtasks: false, laneWidth: "default", showArchived: true, showEmptyGroups: true, autoCollapseEmptyLanes: false, chatFirst: true });
+    expect(tasksSettingsSchema.parse({ board: { chatFirst: false } }).board.chatFirst).toBe(false);
     // A record saved before the lane width existed keeps its other board options.
     expect(tasksSettingsSchema.parse({ board: { doneWindow: "all", hideSubtasks: true } }).board).toEqual({
       doneWindow: "all",
@@ -80,6 +81,7 @@ describe("tasks settings", () => {
       showArchived: true,
       showEmptyGroups: true,
       autoCollapseEmptyLanes: false,
+      chatFirst: true,
     });
     expect(tasksSettingsSchema.parse({ board: { laneWidth: "wide" } }).board.laneWidth).toBe("wide");
     // The archived lane shows unless a record turns it off: anything but false reads on.

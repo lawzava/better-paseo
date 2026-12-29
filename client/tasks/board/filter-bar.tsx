@@ -114,6 +114,7 @@ export const KEY_HINTS_MIN_WIDTH = 1200;
 export const DesktopToolbar = memo(DesktopToolbarView);
 
 function DesktopToolbarView(props: {
+  onQuick(): void;
   board: BoardController;
   theme: PluginTheme;
   searchRef: Ref<NativeTextInput>;
@@ -163,6 +164,10 @@ function DesktopToolbarView(props: {
   const [searchFocused, setSearchFocused] = useState(false);
   const [actionWidth, setActionWidth] = useState(0);
   // Equal side slots keep the total centred; the end slot also measures the search's room.
+  // Keep the search aligned with its lane. Move Quick task to More rather than squeeze it.
+  const quickInMenu = inlineSearch
+    ? actionWidth > 0 && actionWidth < props.laneWidth + 2 * (toolbarButtonSize(scale) + 8) + (chips.length || queryInField ? 8 : 0)
+    : props.searchOpen || props.width < 480 * Math.max(1, scale);
   const searchWidth = Math.min(props.laneWidth + toolbarButtonSize(scale) + 8, actionWidth - toolbarButtonSize(scale) - 8 - (chips.length ? 8 : 0));
   const searchFits = searchWidth >= 140 * Math.max(1, scale) + toolbarButtonSize(scale) + 8;
   const openSettings = tasksSettingsOpener();
@@ -171,6 +176,7 @@ function DesktopToolbarView(props: {
   const actionCount = (props.filters ? 5 : 1) + Number(!!props.sidebar);
   const compactActions = actionWidth > 0 && actionWidth < actionCount * roundButtonSize(scale) + (1 + Number(!!props.sidebar) + 2 * Number(!!props.filters)) * (toolbarButtonSize(scale) - roundButtonSize(scale)) + (actionCount - 1) * TOOLBAR_GAP;
   const moreItems: MenuSection["items"] = [
+    ...(quickInMenu ? [{ key: "quick-task", label: strings.quick.title, icon: "Plus", onSelect: props.onQuick }] : []),
     ...(compactActions && props.filters ? [
       { key: "archived", label: strings.archivedLane.row, shortcut: "⇧A", checked: board.showArchived, onSelect: () => board.setShowArchived(!board.showArchived) },
     ] : []),
@@ -231,6 +237,8 @@ function DesktopToolbarView(props: {
       {!inlineSearch && searchFits ? <ToolbarSearchReveal visible={props.searchOpen} width={searchWidth}>
         {search}
       </ToolbarSearchReveal> : null}
+      {!quickInMenu ? <RoundButton icon="Plus" quietOutline label={strings.quick.title} theme={theme} onPress={props.onQuick}
+        size={toolbarButtonSize(scale)} iconSize={actionIconSize(scale)} tip={arrows ? strings.quick.title : `${strings.quick.title} (Q)`} testID="quick-task-open" /> : null}
       {chips.length || queryInField ? (
         <View testID="desktop-toolbar-search-summary" style={{ flexDirection: "row", alignItems: "center", minWidth: 0, maxWidth: "100%", flexShrink: 1, gap: 10, overflow: !inlineSearch && searchFits ? "hidden" : undefined }}>
           {chips.map((entry) =>

@@ -145,7 +145,7 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("selecting file lines from t
   });
 
   it("selects the dragged lines in the Tasks sidebar's file page", async () => {
-    const { page, serverId } = await connectPage(browser, web.url, daemon.host, { width: 1800, height: 1000 });
+    const { page, serverId } = await connectPage(browser, web.url, daemon.host, { width: 1800, height: 1000 }, "summary");
     try {
       await page.goto(`${web.url}/h/${serverId}/plugin/better-paseo/surface/tasks`);
       await allowPlugin(page, 20_000);

@@ -68,7 +68,7 @@ it.skipIf(!runnable)("shows a Markdown file card with its size and runs its acti
     });
 
     browser = await launchChrome();
-    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host);
+    const { page, serverId, errors } = await connectPage(browser, web.url, daemon.host, undefined, "summary");
     await installFaviconFixture(page);
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.goto(`${web.url}/h/${serverId}/agent/${agent.id}`);

@@ -64,8 +64,14 @@ export async function launchChrome(): Promise<Browser> {
  * id, which the app's routes take (`/h/<serverId>/agent/<agentId>`).
  */
 export async function connectPage(browser: Browser, webUrl: string, daemonHost: string,
-  viewport = { width: 1400, height: 1000 }): Promise<{ page: Page; serverId: string; errors: string[] }> {
+  viewport = { width: 1400, height: 1000 }, start?: "summary"): Promise<{ page: Page; serverId: string; errors: string[] }> {
   const context = await browser.newContext({ viewport, locale: "en-US", colorScheme: "light" });
+  // Exercise the real first-run import for tests of the summary and its read semantics.
+  if (start === "summary") await context.addInitScript(() => {
+    localStorage.setItem("paseo/better-chat/tasks/device-board/v1", JSON.stringify({
+      chatFirst: false, hideSubtasks: false, showArchived: true, showEmptyGroups: true, laneWidth: "default",
+    }));
+  });
   // Never reach a daemon on the default port: the test owns its own.
   await context.route(/:6767\//, (route) => route.abort());
   await context.routeWebSocket(/:6767/, (socket) => socket.close());

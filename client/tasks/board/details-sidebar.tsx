@@ -1,4 +1,4 @@
-import { chatTarget } from "../cards/detail-chat";
+import type { useDetailChat } from "../cards/detail-chat";
 import { SidebarFilePanel } from "../../details/file-preview";
 import { useHomeDirectory } from "../../state/home-directory";
 import { useDetailTimeline } from "../data/todo-summary";
@@ -50,6 +50,7 @@ export interface DetailsSidebarProps {
   board: BoardController;
   theme: PluginTheme;
   selection: SidebarSelection;
+  chat?: ReturnType<typeof useDetailChat>;
   dispatch(action: SelectionAction): void;
   /** A stat was pressed: show that lane. */
   onLane(lane: LaneId): void;
@@ -185,6 +186,7 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
           columns={columns}
           tabs={tabs}
           tab={selection.tab}
+          chat={props.chat}
           scrollHeader={tabs && (props.touch || layout.short || props.scrollAll === true)}
         />
       ) : (
@@ -266,6 +268,7 @@ interface SidebarDetailsProps {
   columns: boolean;
   tabs: boolean;
   tab: SidebarSelection["tab"];
+  chat?: DetailsSidebarProps["chat"];
   scrollHeader: boolean;
 }
 
@@ -279,19 +282,6 @@ const SidebarDetails = memo(SidebarDetailsView, (last: SidebarDetailsProps, next
   const keys = Object.keys(next) as (keyof SidebarDetailsProps)[];
   return keys.length === Object.keys(last).length && keys.every((key) => (key === "board" ? sameDetailsBoard(last.board, next.board) : last[key] === next[key]));
 });
-
-export function useDetailChat(board: BoardController, card: TaskCard | undefined, tabs: boolean) {
-  const host = tabs && card ? chatTarget(card, board.hostId) : undefined;
-  const target = host && card ? searchMessageKey(card) : null;
-  const [selected, select] = useState<string | null>(null);
-  // A hidden board releases the embed, but only a different or unavailable task clears the choice.
-  if (selected !== null && selected !== target) select(null);
-  return useMemo(() => ({
-    host: board.visible ? host : undefined,
-    preview: selected !== null && selected === target,
-    setPreview: (open: boolean) => select(open ? target : null),
-  }), [board.visible, host, selected, target]);
-}
 
 function SidebarDetailsView(props: SidebarDetailsProps) {
   const { board, card, dispatch } = props;
@@ -310,14 +300,13 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
       : outsideHistoryWindow
         ? { icon: "Clock", text: board.strings.archivedLane.outsideWindow, action: { label: board.strings.archivedLane.showAllHistory, onPress: () => board.setParams((params) => ({ ...params, doneWindow: "all" })) } }
         : { icon: "EyeOff", text: strings.hidden, action: { label: board.strings.clearFilters, onPress: () => board.setParams((params) => ({ ...clearedParams(params), hideSubtasks: false })) } };
-  const chat = useDetailChat(board, card, props.tabs);
-  const { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext, todo } = useDetailReads(board, card, chat.preview);
+  const { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext, todo } = useDetailReads(board, card, props.chat?.preview);
   return (<>
     <PreferenceSyncSlot />
     <TaskDetailCards
       key={props.tabs ? searchMessageKey(card) : undefined}
 
-      chat={chat}
+      chat={props.chat}
       // Translation runs through this plugin's server (free service or the configured endpoint)
       // and does not read the card's daemon, so another host's card translates too.
       translationAgentId={card.subagent ? card.parent?.id ?? card.id : card.id}
