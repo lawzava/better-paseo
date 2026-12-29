@@ -44,6 +44,12 @@ export interface SeedDaemon {
 
 /** The daemon's own client as the board's server uses it: the seed, metadata updates and attention. */
 export interface HostDaemon extends SeedDaemon {
+  getLastServerInfoMessage?(): { serverId: string; features?: { workspaceArchiveWarnings?: boolean } } | null;
+  inspectWorkspaceArchive?(workspaceIds: string[]): Promise<unknown>;
+  fetchAgentHistory?(options: {
+    filter: { workspaceId: string; includeBackground: true; includeArchived: false };
+    page: { limit: 1 };
+  }): Promise<unknown>;
   deleteAgent?(agentId: string): Promise<void>;
   updateAgent(agentId: string, updates: { name: string }): Promise<void>;
   inspectWorkspaceRecovery?(workspaceId: string): Promise<{ kind: "recoverable"; action: "unarchive" | "restore" } | { kind: "unavailable"; message: string }>;

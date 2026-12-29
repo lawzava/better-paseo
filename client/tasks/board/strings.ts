@@ -19,12 +19,12 @@ const en = {
     unconfirmed: "The request was sent. Closing won’t cancel it. Check the workspace and board before starting another task.",
     uncertain: "Could not confirm creation. Check the workspace and board before starting another task.", success: "Task started",
   },
-  lanes: { needs_input: "Waiting", running: "Running", review: "Review", done: "Done", archived: "Archived" } as Record<LaneId, string>,
-  /** The phone's tabs: a quarter of 390 each. */
-  tabs: { needs_input: "Waiting", running: "Running", review: "Review", done: "Done", archived: "Archived" } as Record<LaneId, string>,
+  lanes: { needs_input: "Needs input", running: "Running", waiting: "Waiting", review: "Review", done: "Done", archived: "Archived" } as Record<LaneId, string>,
+  tabs: { needs_input: "Needs input", running: "Running", waiting: "Waiting", review: "Review", done: "Done", archived: "Archived" } as Record<LaneId, string>,
   laneEmpty: {
     needs_input: "No tasks waiting for you",
     running: "No tasks running",
+    waiting: "No tasks waiting",
     review: "Nothing to review",
     done: "No finished tasks in this window",
     archived: "No archived tasks in this window",
@@ -32,6 +32,7 @@ const en = {
   laneEmptyHint: {
     needs_input: "Tasks that need permission or an answer show up here",
     running: "Start a task in any workspace and it shows up here",
+    waiting: "After a turn ends, tasks waiting on background work or other agents show up here",
     review: "Finished or failed tasks wait here until you look",
     done: "Switch to 7 days or All to see older tasks",
     archived: "Archived tasks, and those of archived workspaces, show up here. Switch to 7 days or All to see older ones",
@@ -96,7 +97,7 @@ const en = {
   hideSubtasks: "Hide subtasks",
   /** The board's switch: on shows every subtask. */
   showSubtasks: "Show subtasks",
-  showSubtasksHint: "When off, running, waiting and failed subtasks still show, unless their parent's card is in the same lane",
+  showSubtasksHint: "When off, subtasks that are running, waiting, failed or need input keep their cards unless a parent lists them in the same lane.",
   searchContains: "Contains",
   doneWindowLabel: "Done",
   clear: "Clear",
@@ -249,11 +250,12 @@ const zh: typeof en = {
     unconfirmed: "请求已发送，关闭窗口不会取消创建。请先检查工作区和看板，再启动新任务。",
     uncertain: "无法确认是否已创建。请先检查工作区和看板，再启动新任务。", success: "任务已启动",
   },
-  lanes: { needs_input: "待输入", running: "运行中", review: "待查看", done: "已完成", archived: "已归档" },
-  tabs: { needs_input: "待输入", running: "运行中", review: "待查看", done: "已完成", archived: "已归档" },
+  lanes: { needs_input: "待输入", running: "运行中", waiting: "等待中", review: "待查看", done: "已完成", archived: "已归档" },
+  tabs: { needs_input: "待输入", running: "运行中", waiting: "等待中", review: "待查看", done: "已完成", archived: "已归档" },
   laneEmpty: {
     needs_input: "没有等待你处理的任务",
     running: "当前没有运行中的任务",
+    waiting: "当前没有等待中的任务",
     review: "没有未查看的结果",
     done: "这个时间范围内没有已完成的任务",
     archived: "这个时间范围内没有已归档的任务",
@@ -261,6 +263,7 @@ const zh: typeof en = {
   laneEmptyHint: {
     needs_input: "运行中的任务需要权限或回答时会出现在这里",
     running: "在任一工作区启动任务后会出现在这里",
+    waiting: "本轮结束后，仍在等待后台工作或其他智能体的任务会出现在这里",
     review: "跑完或失败的任务会先到这里等你查看",
     done: "可以切换到「7 天」或「全部」查看更早的任务",
     archived: "已归档的任务和已归档工作区里的任务会出现在这里。切换到「7 天」或「全部」可以看更早的",
@@ -317,7 +320,7 @@ const zh: typeof en = {
   labels: "标签",
   hideSubtasks: "隐藏子任务",
   showSubtasks: "显示子任务",
-  showSubtasksHint: "关闭时，运行中、待输入和失败的子任务仍会显示，父任务在同一泳道时除外",
+  showSubtasksHint: "关闭时，运行中、等待中、待输入和失败的子任务仍会单独显示，除非同一泳道中的父任务已列出该子任务。",
   searchContains: "包含",
   doneWindowLabel: "已完成",
   clear: "清除",
@@ -450,6 +453,7 @@ export const BOARD_STRINGS: Readonly<Record<TasksLanguage, BoardStrings>> = { en
 export const LANE_EMPTY_ICON: Readonly<Record<LaneId, string>> = {
   needs_input: "CircleCheck",
   running: "CircleDashed",
+  waiting: "Hourglass",
   review: "Inbox",
   done: "Archive",
   archived: "Archive",

@@ -4,7 +4,10 @@ import { useHomeDirectory } from "../../state/home-directory";
 import React, { memo, useMemo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle, type ViewProps, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
+import { openExternalUrl } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { linearBadge } from "../linear";
+import { LinearContext } from "./linear-provider";
 import { TaskText as Text, HOST_LINE, HOST_FONT as F, laneTitle, TASK_MONO, useTasksFontScale, taskControlHeight } from "../typography";
 import { densityOf, labelLimitCount, type CardSettings } from "../../../shared/tasks-settings";
 import { useHover } from "../../ui/use-hover";
@@ -455,7 +458,7 @@ function summaryBeyondTitle(title: string, summary: string | null): string | nul
 }
 
 /** The subtasks pill's groups, most urgent first. */
-const SUBTASK_ORDER: readonly StatusKind[] = ["needs_input", "running", "failed", "unread", "done", "archived"];
+const SUBTASK_ORDER: readonly StatusKind[] = ["needs_input", "running", "waiting", "failed", "unread", "done", "archived"];
 
 /** A status's colour for a tint: the StatusIcon band for running, the theme's status roles otherwise. */
 function statusTint(kind: StatusKind, tokens: TaskTokens): string | null {
@@ -1203,6 +1206,18 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // Pills ------------------------------------------------------------------
   const pill = { tokens, compact, language, searchQuery: query };
   const pills: ReactNode[] = [];
+  const config = React.useContext(LinearContext);
+  const linear = linearBadge(location, card.host, config?.hostId === props.hostId ? config : undefined);
+  if (linear) {
+    const { id, url } = linear;
+    const label = url ? strings.openLinear(id) : id;
+    pills.push(<LinearPill key="linear" {...pill} label={id} accessibilityLabel={label}
+      hint={url ? hint("linear", () => label) : undefined} onLongPress={longPress}
+      icon={url ? "SquareArrowOutUpRight" : undefined} open={url ? async () => {
+        try { await openExternalUrl(url); }
+        catch { toast.error(strings.linearFailed); }
+      } : undefined} />);
+  }
   // Model and thinking in one item, in the brand's borderless status-pill colours:
   // the mark and the model, a middle dot, then the Brain icon and the thinking level. With the model
   // pill off the thinking level keeps a neutral pill of its own.
@@ -2218,6 +2233,45 @@ function CopyPill(props: PillProps & { copy: NonNullable<PillProps["copy"]> }) {
     >
       <PillContent {...props} />
     </Pressable>
+  );
+}
+
+/** Own the web keys directly. A nested Pressable would also activate Enter through RNW's PressResponder. */
+function LinearPill(props: PillProps & { open?: () => void }) {
+  const { open, tokens } = props;
+  const [focused, setFocused] = useState(false);
+  const style = pillStyle(tokens, props.compact, null, undefined, useTasksFontScale());
+  const common = { testID: "pill-linear", accessibilityLabel: props.accessibilityLabel, ...hintProps(props.hint) };
+  const content = <PillContent {...props} color={open ? tokens.foreground : tokens.foregroundMuted} />;
+  if (!WEB) return (
+    <Pressable {...common} accessibilityRole={open ? "link" : "text"} hitSlop={open ? 3 : undefined}
+      onLongPress={props.onLongPress} delayLongPress={LONG_PRESS_MS}
+      style={({ pressed }) => [style, pressed && open ? { opacity: 0.6 } : null]}
+      onPress={(event) => { event.stopPropagation(); open?.(); }}>{content}</Pressable>
+  );
+  const web = WEB ? {
+    onClick(event: React.MouseEvent) {
+      event.preventDefault();
+      event.stopPropagation();
+      open?.();
+    },
+    ...(open ? {
+      accessibilityRole: "link" as const, tabIndex: 0 as const,
+      onFocus: () => setFocused(true), onBlur: () => setFocused(false),
+      onKeyDown(event: React.KeyboardEvent) {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) open();
+      },
+    } : {}),
+  } : {};
+  return (
+    <View {...common} {...web} onStartShouldSetResponder={() => true}
+      style={[style, WEB && open ? { cursor: "pointer" } : null,
+        focused ? { outlineStyle: "solid", outlineWidth: 1, outlineColor: tokens.foregroundMuted, outlineOffset: 2 } as ViewStyle : null]}>
+      {content}
+    </View>
   );
 }
 

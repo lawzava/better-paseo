@@ -287,6 +287,16 @@ export const tasksUnarchiveRpc = defineRpc({
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });
 
+// Only opaque IDs may appear in an archive confirmation, never a path or a title.
+export const archiveWorkspaceId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/);
+
+/** Read-only. Warning details, paths and daemon errors stay off the wire. */
+export const tasksInspectWorkspaceArchiveRpc = defineRpc({
+  name: "tasks.inspect-workspace-archive",
+  input: z.object({ serverId: z.string().min(1).max(256), workspaceId: archiveWorkspaceId }),
+  output: z.object({ status: z.enum(["clear", "blocked"]) }),
+});
+
 /** Updates the agent's persisted title through the host daemon; PaseoApi has no agent metadata setter. */
 export const tasksRenameRpc = defineRpc({
   name: "tasks.rename",

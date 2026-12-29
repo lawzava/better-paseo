@@ -10,7 +10,7 @@ function fixture() {
     ? { entries: [child("grandchild", "child-a"), child("child-b", "parent")], pageInfo: { hasMore: false, nextCursor: null } }
     : { entries: [child("child-a", "parent"), child("other", "unrelated")], pageInfo: { hasMore: true, nextCursor: "second" } });
   const detach = vi.fn(async (id: string) => { calls.push(`detach:${id}`); });
-  const archive = vi.fn(async (id: string) => { calls.push(`archive:${id}`); });
+  const archive = vi.fn(async (id: string) => { calls.push(`archive:${id}`); return { archivedAt: "2026-10-23T00:00:00Z" }; });
   const paseo = { agents: { list, ref: (id: string) => ({ detach: () => detach(id), archive: () => archive(id) }) } } as unknown as PaseoApi;
   return { paseo, list, calls, detach, archive };
 }
@@ -49,7 +49,7 @@ describe("scoped archive through the existing host", () => {
     expect(host.calls).toEqual(["detach:child-a"]);
     expect(progress).toEqual({ detached: 1, archived: 0 });
     const tree = fixture();
-    tree.archive.mockImplementationOnce(async (id) => { tree.calls.push(`archive:${id}`); }).mockRejectedValueOnce(new Error("archive failed"));
+    tree.archive.mockImplementationOnce(async (id) => { tree.calls.push(`archive:${id}`); return { archivedAt: "2026-10-23T00:00:00Z" }; }).mockRejectedValueOnce(new Error("archive failed"));
     const treeProgress = { detached: 0, archived: 0 };
     await expect(archiveScope(tree.paseo, "parent", "tree", treeProgress)).rejects.toThrow("archive failed");
     expect(tree.calls).toEqual(["archive:grandchild"]);

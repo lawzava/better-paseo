@@ -19,7 +19,7 @@ import { cardOnHost } from "../data/all-hosts";
 import { useSearchFirstPrompts, type SearchCoverageControl } from "../data/search-first-prompts";
 import { useSearchConversations } from "../data/search-conversations";
 import { useTasksLanguage, type TasksLanguage } from "../i18n";
-import { LANE_ORDER, boardLaneOrder, canFocusHost, hostKeyOf, opensInPaseo, openOnHost, readKey, remoteCard, remoteUnarchiveBlocked, searchMessageKey, taskKey, turnRunning, type BoardFilters, type LaneId, type LaneModel, type TaskCard, type TaskHost, type TaskPermission } from "../model";
+import { LANE_ORDER, PENDING_LANES, boardLaneOrder, canFocusHost, hostKeyOf, opensInPaseo, openOnHost, readKey, remoteCard, remoteUnarchiveBlocked, searchMessageKey, taskKey, turnRunning, type BoardFilters, type LaneId, type LaneModel, type TaskCard, type TaskHost, type TaskPermission } from "../model";
 
 import { useDeviceTasksPreferences } from "../device-preferences";
 import { DEFAULT_CARD_TITLE_LINES, type CardTitleLineCount } from "../device-store";
@@ -519,7 +519,7 @@ export function useBoard(
   ownTasks.current = ownAvailability.tasks;
   const verifyUnarchive = useCallback((agentId: string) => ownTasks.current.refreshParent(agentId), []);
   const unarchive = useUnarchiveControl({ available: stop.available, verify: verifyUnarchive, toast });
-  const archive = useArchiveControl({ paseo: boardApi, toast });
+  const archive = useArchiveControl({ paseo: boardApi, hostId, toast });
   const titleUpdates = useTitleUpdateControl(paseo);
   // Follow automatic titles while their source tasks are running.
   const titleSettings = useSettings(TITLE_GENERATION_SETTINGS);
@@ -623,10 +623,10 @@ export function useBoard(
   // filter drops a host, while the screen still shows another host's cards. Written
   // before any layout effect of the commit runs.
   const ownStore = ownAvailability.tasks;
-  const acting = useRef({ paseo: boardApi, availability, fullConversationSearch, own: ownStore });
+  const acting = useRef({ paseo: boardApi, hostId, availability, fullConversationSearch, own: ownStore });
   useInsertionEffect(() => {
-    acting.current = { paseo: boardApi, availability, fullConversationSearch, own: ownStore };
-  }, [boardApi, availability, fullConversationSearch, ownStore]);
+    acting.current = { paseo: boardApi, hostId, availability, fullConversationSearch, own: ownStore };
+  }, [boardApi, hostId, availability, fullConversationSearch, ownStore]);
   const setFullConversationSearch = useCallback((on: boolean) => {
     setFullConversationSearchState(on);
     latest.current.toast.show(latest.current.strings.fullConversationToast(on));
@@ -855,8 +855,19 @@ export function useBoard(
   // Drafts and answered questions are kept per client, not per routing: picking hosts in the host filter keeps them, and the open dialog.
   const questionScope = cardApi(boardApi, undefined);
   const questionDialog = useMemo(() => questionDialogStore(questionScope).fork(), [questionScope]);
-  // The daemon of the card pressed, taken when it was pressed, from the board on screen (`pressedTaskApi`).
-  const pressedOwner = useCallback((agentId: string, via: TaskHost | undefined) => pressedTaskApi(acting.current.paseo, acting.current.availability.tasks, agentId, via), []);
+  // Pin the owner before the availability check, for card, menu and keyboard archives alike.
+  const pressArchive = useCallback<NonNullable<CardCallbacks["onArchive"]>>((agentId, scope, via) => {
+    const board = acting.current;
+    const owner = pressedTaskApi(board.paseo, board.availability.tasks, agentId, via);
+    if (!owner || (via?.local && via.id !== board.hostId)) return;
+    if (via && !via.local && owner === cardApi(board.paseo, undefined)) return;
+    const stillOn = () => {
+      const now = acting.current;
+      return now.hostId === board.hostId && pressStillOnBoard(now.availability.tasks, agentId, via)
+        && pressedTaskApi(now.paseo, now.availability.tasks, agentId, via) === owner;
+    };
+    write(agentId, "archive", () => latest.current.archive.press(agentId, scope, owner, stillOn), via);
+  }, [write]);
   const submitQuestions = useCallback(async (state: QuestionDialogState) => {
     const current = acting.current;
     const host = hostKeyOf(state);
@@ -936,10 +947,7 @@ export function useBoard(
       onSubagentArchive: (card) => { if (!remoteCard(card) && card.subagent) latest.current.subagentArchive.archive(card); },
       onSubagentUnarchive: (card) => { if (!remoteCard(card) && card.subagent) latest.current.subagentArchive.unarchive(card); },
       onUnarchive: unarchiveAvailable || hostFilterShown ? pressUnarchive : undefined,
-      onArchive: (agentId, scope, via) => {
-        const owner = pressedOwner(agentId, via);
-        if (owner) write(agentId, "archive", () => latest.current.archive.press(agentId, scope, owner, () => pressStillOnBoard(acting.current.availability.tasks, agentId, via)), via);
-      },
+      onArchive: pressArchive,
       onPermission: (card, button) => {
         if (button.kind === "question") {
           // Its newest snapshot for this exact real/subagent identity, unless a same-id card of another host shows by now.
@@ -966,7 +974,7 @@ export function useBoard(
       onFilter: (card, by) => setParams((current) => filterToCard(current, card, latest.current.tasks.workspaces, by)),
       filterState: (card) => cardFilterState(paramsRef.current, card, latest.current.tasks.workspaces),
     }),
-    [hasNavigation, focusAvailable, focusHost, stopAvailable, readAvailable, pressRead, unarchiveAvailable, hostFilterShown, pressUnarchive, open, handlers, setParams, titleUpdates, write, cardById, conversations.status, retryFirstPrompt, questionDialog],
+    [hasNavigation, focusAvailable, focusHost, stopAvailable, readAvailable, pressRead, unarchiveAvailable, hostFilterShown, pressUnarchive, pressArchive, open, handlers, setParams, titleUpdates, write, cardById, conversations.status, retryFirstPrompt, questionDialog],
   );
 
   const guardedRead = useMemo(() => ({
@@ -996,11 +1004,8 @@ export function useBoard(
       const owner = remoteCard({ host }) ? cardApi(acting.current.paseo, { id: agentId, host }) : cardApi(acting.current.paseo, undefined);
       return archive.pending(agentId, owner) || checkingWrites.has(writeKey("archive", agentId, host));
     },
-    press: (agentId: string, via?: TaskHost) => {
-      const owner = pressedOwner(agentId, via);
-      if (owner) write(agentId, "archive", () => archive.press(agentId, undefined, owner, () => pressStillOnBoard(acting.current.availability.tasks, agentId, via)), via);
-    },
-  }), [archive, write, checkingWrites]);
+    press: (agentId: string, via?: TaskHost) => pressArchive(agentId, undefined, via),
+  }), [archive, pressArchive, checkingWrites]);
 
   const board = {
     hostId,
@@ -1115,9 +1120,6 @@ export function hiddenCounts(all: Record<LaneId, LaneModel>, shown: Record<LaneI
   for (const id of LANE_ORDER) out[id] = Math.max(0, all[id].cards.length - shown[id].cards.length);
   return out;
 }
-
-/** The lanes still waiting on someone: the sidebar's counts. */
-const PENDING_LANES: readonly LaneId[] = ["needs_input", "running", "review"];
 
 /**
  * The pending cards hiding subtasks leaves out of `shown`: the same filters

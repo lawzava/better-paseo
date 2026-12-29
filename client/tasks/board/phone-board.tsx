@@ -54,7 +54,7 @@ import { defaultLane, laneAfter, swallowsTap, swipeStep, tabsOverflow, type TabB
 import { useSidebarLane } from "./sidebar-lane";
 import { activeFilterCount, rememberLane, rememberedLane, rememberPhoneLaneOffset, rememberedPhoneLaneOffset, rememberPhoneTabsOffset, rememberedPhoneTabsOffset, resolveBoardParams } from "./params";
 import { sameDetailsBoard, useDetailReads, useParentTitle } from "./details-sidebar";
-import { useDetailChat } from "../cards/detail-chat";
+import { chatRequest, useDetailChat } from "../cards/detail-chat";
 import { LANE_EMPTY_ICON, sortLabel } from "./strings";
 import { sortsLoadedOnly } from "./sort";
 import { findCard, type BoardController, type BoardLayoutHandlers } from "./use-board";
@@ -297,18 +297,7 @@ export function PhoneBoard(props: {
       filterState: base.filterState,
       onPermission: guard(base.onPermission),
       // A tap shows the details sheet; the card's arrow still opens the tab.
-      onSelect: guard((card: TaskCard) =>
-        setSheet({
-          kind: "details",
-          selection: selectionReducer(NO_SELECTION, {
-            type: "click",
-            id: card.id,
-            host: hostKeyOf(card),
-            subagentParentId: card.subagent ? card.parent?.id ?? "" : null,
-          }),
-          scrollBack: [],
-        }),
-      ),
+      onSelect: guard(base.onDetails),
       onLongPress: () => {
         if (swallowsTap(swipedAt.current, Date.now())) return false;
         // A long press: the finger is still down.
@@ -358,7 +347,7 @@ export function PhoneBoard(props: {
         switching && !reduced ? MOTION.laneMs + 20 : 0,
       );
     },
-    details(card, _preview, parent) {
+    details(card, preview, parent) {
       setSheet({
         kind: "details",
         selection: selectionReducer(NO_SELECTION, {
@@ -367,6 +356,7 @@ export function PhoneBoard(props: {
           host: hostKeyOf(card),
           parent,
           subagentParentId: card.subagent ? card.parent?.id ?? "" : null,
+          chatRequest: chatRequest(board, card, preview),
         }),
         scrollBack: [],
       });
@@ -392,7 +382,7 @@ export function PhoneBoard(props: {
   const selection = sheet?.kind === "details" ? sheet.selection : NO_SELECTION;
   // The task chosen, on its host: another host's same-id card is not it.
   const detailsCard = selectedCard(board, selection);
-  const chat = useDetailChat(board, detailsCard);
+  const chat = useDetailChat(board, detailsCard, selection.chatRequest);
   const back = selection.back[selection.back.length - 1];
   const backId = back?.id;
   const backCard = back ? board.cardOn(back.id, back.host ?? null, back.subagentParentId ?? null) : undefined;

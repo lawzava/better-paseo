@@ -353,8 +353,8 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("conversation preview on the
       await allowPlugin(page, 10_000);
       await page.getByTestId("phone-stat-review").click({ timeout: 15000 });
       await page.getByTestId(`task-card-${agent.id}`).click({ timeout: 15000 });
-      await page.getByTestId("detail-chat-open").click({ timeout: 10000 });
       const chat = page.getByTestId("detail-chat");
+      await chat.waitFor({ state: "visible", timeout: 10000 });
       await chat.locator('textarea:visible, [contenteditable="true"]:visible').click({ timeout: 15000 });
       await page.keyboard.type("translation-test-echo phone reply");
       await page.keyboard.press("Enter");
@@ -458,8 +458,8 @@ describe.skipIf(!paseoBin() || !webHostAvailable())("conversation preview on the
       await page.goto(`${web.url}/h/${serverId}/plugin/better-paseo/surface/tasks`);
       await allowPlugin(page, 10_000);
       await page.getByTestId(`task-card-${agent.id}`).getByTestId("task-card-title").click({ timeout: 20_000 });
-      await page.getByTestId("detail-chat-open").click({ timeout: 10_000 });
       const chat = page.getByTestId("detail-chat");
+      await chat.waitFor({ state: "visible", timeout: 10_000 });
       const dialog = page.getByRole("dialog").filter({ has: chat });
       const link = chat.getByRole("link", { name: path.join(cwd, "chat-link-report.md"), exact: true });
       await link.waitFor({ timeout: 20_000 });

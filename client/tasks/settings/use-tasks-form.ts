@@ -103,7 +103,10 @@ export function useTasksForm(layout?: { compact?: boolean; platform?: string }) 
     catch (error) { setLocalError(error instanceof Error ? error.message : String(error)); return; }
     if (enabled === null) await reset();
     else if (shared.status === "ready" && revision !== null && !saving) {
-      const hostValues = { ...sharedTasksSettings({ ...DEFAULT_TASKS_SETTINGS, enabled }, shared.values), sidebar: DEFAULT_TASKS_SETTINGS.sidebar };
+      const hostValues = {
+        ...sharedTasksSettings({ ...DEFAULT_TASKS_SETTINGS, enabled, linear: shared.values.linear }, shared.values),
+        sidebar: DEFAULT_TASKS_SETTINGS.sidebar,
+      };
       if (JSON.stringify(hostValues) !== JSON.stringify(shared.values)) {
         if (!(await save(hostValues, revision))) {
           await reload();

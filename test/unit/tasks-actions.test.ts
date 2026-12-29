@@ -885,12 +885,19 @@ describe("Tasks archive control", () => {
   });
 
   async function mountArchive(archive: () => Promise<{ archivedAt: string }>, detach = vi.fn().mockResolvedValue(undefined)) {
-    const ref = vi.fn((_id: string) => ({ archive, detach }));
-    const list = vi.fn().mockResolvedValue({ entries: [{ agent: { id: "child", labels: { "paseo.parent-agent-id": "parent" } } }], pageInfo: { hasMore: false, nextCursor: null } });
-    const paseo = { agents: { ref, list } } as unknown as Parameters<typeof useArchiveControl>[0]["paseo"];
+    const ref = vi.fn((id: string) => ({
+      archive, detach, address: { agentId: id, serverId: "local" }, unarchive: vi.fn(),
+      refresh: async () => ({ agent: { id, workspaceId: "wks_a", archivedAt: "2026-10-23T00:00:00.000Z" } }),
+    }));
+    const pageInfo = { hasMore: false, nextCursor: null, prevCursor: null };
+    const list = vi.fn()
+      .mockResolvedValueOnce({ entries: [{ agent: { id: "child", workspaceId: "wks_a", labels: { "paseo.parent-agent-id": "parent" } } }], pageInfo })
+      .mockResolvedValue({ entries: [{ agent: { id: "remaining", workspaceId: "wks_a" } }], pageInfo });
+    const paseo = { agents: { ref, list }, workspaces: { archive: vi.fn() } } as unknown as Parameters<typeof useArchiveControl>[0]["paseo"];
+    mocks.paseo = paseo;
     let control: ArchiveControl | null = null;
     function Probe() {
-      control = useArchiveControl({ paseo });
+      control = useArchiveControl({ paseo, hostId: "local" });
       return null;
     }
     await act(async () => {
@@ -921,7 +928,7 @@ describe("Tasks archive control", () => {
   });
 
   it("archives on the daemon taken when the task was pressed", async () => {
-    const archive = vi.fn().mockResolvedValue({ archivedAt: "now" });
+    const archive = vi.fn().mockResolvedValue({ archivedAt: "2026-10-23T00:00:00.000Z" });
     const { control, ref } = await mountArchive(archive);
     const owner = { agents: { ref: vi.fn((_id: string) => ({ archive })) } } as unknown as Parameters<typeof useArchiveControl>[0]["paseo"];
     await act(async () => {
@@ -933,7 +940,7 @@ describe("Tasks archive control", () => {
   });
 
   it("archives through the board on screen, not one a render has yet to commit", async () => {
-    const archive = vi.fn().mockResolvedValue({ archivedAt: "now" });
+    const archive = vi.fn().mockResolvedValue({ archivedAt: "2026-10-23T00:00:00.000Z" });
     const onScreen = { agents: { ref: vi.fn((_id: string) => ({ archive })) } } as unknown as Parameters<typeof useArchiveControl>[0]["paseo"];
     const pendingBoard = { agents: { ref: vi.fn((_id: string) => ({ archive })) } } as unknown as Parameters<typeof useArchiveControl>[0]["paseo"];
     let control: ArchiveControl | null = null;
@@ -942,7 +949,7 @@ describe("Tasks archive control", () => {
       throw never;
     }
     function Probe(props: { paseo: typeof onScreen; suspend: boolean }) {
-      control = useArchiveControl({ paseo: props.paseo });
+      control = useArchiveControl({ paseo: props.paseo, hostId: "local" });
       return props.suspend ? React.createElement(Suspends) : null;
     }
     const tree = (paseo: typeof onScreen, suspend: boolean) => React.createElement(React.Suspense, { fallback: null }, React.createElement(Probe, { paseo, suspend }));
@@ -962,13 +969,14 @@ describe("Tasks archive control", () => {
   });
 
   it("detaches children before archiving only the parent on the existing host", async () => {
-    const archive = vi.fn().mockResolvedValue({ archivedAt: "now" });
+    const archive = vi.fn().mockResolvedValue({ archivedAt: "2026-10-23T00:00:00.000Z" });
     const detach = vi.fn().mockResolvedValue(undefined);
     const { control, ref } = await mountArchive(archive, detach);
     await act(async () => { control().press("parent", "self"); for (let i = 0; i < 10; i++) await Promise.resolve(); });
-    expect(ref.mock.calls.map(([id]) => id)).toEqual(["child", "parent"]);
+    expect(ref.mock.calls.map(([id]) => id)).toEqual(["child", "parent", "parent"]);
     expect(detach).toHaveBeenCalledTimes(1);
     expect(archive).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
   it("reports partial completion if the parent archive fails after detaching a child", async () => {
@@ -981,7 +989,7 @@ describe("Tasks archive control", () => {
   });
 
   it("asks before archiving all subtasks", async () => {
-    const archive = vi.fn().mockResolvedValue({ archivedAt: "now" });
+    const archive = vi.fn().mockResolvedValue({ archivedAt: "2026-10-23T00:00:00.000Z" });
     mocks.platform.OS = "ios";
     mocks.alert.mockReset();
     const { control, ref } = await mountArchive(archive);
@@ -990,8 +998,9 @@ describe("Tasks archive control", () => {
     expect(mocks.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("interrupted"), expect.any(Array));
     const buttons = mocks.alert.mock.calls[0]![2] as { onPress?: () => void }[];
     await act(async () => { buttons[1]!.onPress?.(); for (let i = 0; i < 10; i++) await Promise.resolve(); });
-    expect(ref.mock.calls.map(([id]) => id)).toEqual(["child", "parent"]);
+    expect(ref.mock.calls.map(([id]) => id)).toEqual(["child", "parent", "child", "parent"]);
     expect(archive).toHaveBeenCalledTimes(2);
+    expect(mocks.toastError).not.toHaveBeenCalled();
     mocks.platform.OS = "web";
   });
 
@@ -1044,7 +1053,7 @@ describe("Tasks archive control", () => {
       control().press("done-1");
       for (let index = 0; index < 6; index += 1) await Promise.resolve();
     });
-    expect(mocks.toastError).toHaveBeenLastCalledWith("归档失败：socket closed");
+    expect(mocks.toastError).toHaveBeenLastCalledWith("归档失败：请在 Paseo 中检查任务和连接。");
     expect(control().pending("done-1")).toBe(false);
   });
 });

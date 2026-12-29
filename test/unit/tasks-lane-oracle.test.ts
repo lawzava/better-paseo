@@ -20,22 +20,24 @@ function permutations<T>(items: T[]): T[][] {
 }
 
 describe("lane oracle (test helper for the integration suites)", () => {
-  it("keeps every ancestor of a running task running, whatever order the records come in", () => {
+  it("keeps settled ancestors waiting while the grandchild runs, whatever order the records come in", () => {
     const records = [agent("P"), agent("C", { parent: "P" }), agent("G", { parent: "C", status: "running" })];
     for (const order of permutations(records)) {
       const lanes = oracleLanes(order, workspaces);
-      expect([lanes.get("P")?.lane, lanes.get("C")?.lane, lanes.get("G")?.lane]).toEqual(["running", "running", "running"]);
+      expect([lanes.get("P")?.lane, lanes.get("C")?.lane, lanes.get("G")?.lane]).toEqual(["waiting", "waiting", "running"]);
     }
   });
 
   it("reports a board that leaves the grandparent of a running task in done", () => {
     const expected = oracleLanes([agent("P"), agent("C", { parent: "P" }), agent("G", { parent: "C", status: "running" })], workspaces);
     const board = new Map([
-      ["P", { lane: "done", title: "P", children: [{ id: "C", lane: "running" }] }],
-      ["C", { lane: "running", title: "C", children: [{ id: "G", lane: "running" }] }],
+      ["P", { lane: "done", title: "P", children: [{ id: "C", lane: "waiting" }] }],
+      ["C", { lane: "waiting", title: "C", children: [{ id: "G", lane: "running" }] }],
       ["G", { lane: "running", title: "G" }],
     ]);
-    expect(compareWithOracle(board, expected, 24 * 60 * 60 * 1000)).toHaveLength(1);
+    expect(compareWithOracle(board, expected, 24 * 60 * 60 * 1000)).toEqual([
+      'P "P" in done, expected waiting (child C still waiting)',
+    ]);
   });
 
   it("reports a background agent shown on its own, but not one shown as a shown parent's child", () => {

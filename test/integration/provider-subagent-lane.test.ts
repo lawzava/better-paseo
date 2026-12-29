@@ -23,14 +23,12 @@ it.skipIf(!paseoBin())("tracks a later seed batch through provider completion, f
   try {
     const cwd = path.join(daemon.home, "work");
     mkdirSync(cwd);
-    await daemon.start();
-    const setup = await connect(daemon.host);
-    const workspace = await setup.api.workspaces.open({ cwd }).finally(() => setup.close());
-    await daemon.stop();
+    // Paseo 0.23 imports legacy records only on first start. Leave ownership
+    // unstamped so bootstrap creates one workspace for cwd and backfills its id.
     const old = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
     for (let index = 0; index < 17; index++) {
       daemon.writeAgentRecord({
-        id: randomUUID(), provider: "claude", cwd, workspaceId: workspace.id,
+        id: randomUUID(), provider: "claude", cwd,
         title: `Settled parent ${index}`, createdAt: old, updatedAt: old, lastUserMessageAt: old, lastStatus: "closed",
       });
     }
@@ -40,11 +38,15 @@ it.skipIf(!paseoBin())("tracks a later seed batch through provider completion, f
     const seedConnection = connection.daemon;
     const seeds = await seedConnection.fetchAgents({ page: { limit: 200 } });
     expect(seeds.entries).toHaveLength(17);
+    const workspaces = await api.workspaces.list({ filter: { includeBackground: true } });
+    const workspace = workspaces.entries.find((entry) => entry.workspaceDirectory === cwd);
+    expect(workspace).toBeDefined();
+    expect(new Set(seeds.entries.map(({ agent }) => agent.workspaceId))).toEqual(new Set([workspace!.id]));
     const seedOrder = (left: { agent: { id: string } }, right: { agent: { id: string } }) => left.agent.id.localeCompare(right.agent.id);
     const parentId = seeds.entries.sort(seedOrder).at(-1)!.agent.id;
     const now = new Date().toISOString();
     let subagent: SubagentDescriptor = {
-      id: "provider-child", parentAgentId: parentId, provider: "claude", title: "General purpose",
+      id: randomUUID(), parentAgentId: parentId, provider: "claude", title: "General purpose",
       description: null, status: "running", createdAt: now, updatedAt: now, subtitle: null,
     };
     // The seed uses real daemon records with capabilities and subagents supplied by the test provider.
@@ -65,15 +67,17 @@ it.skipIf(!paseoBin())("tracks a later seed batch through provider completion, f
     const watch = createSubagentWatch(createSubagentRegistry(), async () => seedDaemon);
     setSubagentLoader(async (since) => tasksSubagentsRpc.output.parse(await watch.read(api, since)));
     let running: number | undefined;
+    let waiting: number | undefined;
     let review: number | undefined;
     function Counts() {
       const counts = useTaskCounts(api, true);
       running = counts.running;
+      waiting = counts.waiting;
       review = counts.review;
       return null;
     }
     sidebar = TestRenderer.create(React.createElement(Counts));
-    await vi.waitFor(() => expect(running).toBe(2), { timeout: 23_000 });
+    await vi.waitFor(() => expect({ running, waiting }).toEqual({ running: 1, waiting: 1 }), { timeout: 23_000 });
     expect(fetchAgent).toHaveBeenCalledWith(parentId);
     expect(listProviderSubagents).toHaveBeenCalledWith(parentId);
     // The settled parent sends no agent update when the provider child completes.
@@ -82,11 +86,14 @@ it.skipIf(!paseoBin())("tracks a later seed batch through provider completion, f
       type: "agent.provider_subagents.update",
       payload: { kind: "upsert", subagent },
     });
-    await vi.waitFor(() => expect(running).toBe(0), { timeout: 18_000 });
+    await vi.waitFor(() => expect({ running, waiting }).toEqual({ running: 0, waiting: 0 }), { timeout: 18_000 });
     board = await mountBoard(api, { archived: false, doneWindow: "all" });
     await board.until((current) => {
       expect(current.lanes.running.cards).toEqual([]);
-      expect(withSubagentCards(current.lanes).running.cards).toEqual([]);
+      expect(current.lanes.waiting.cards).toEqual([]);
+      const expanded = withSubagentCards(current.lanes);
+      expect(expanded.running.cards).toEqual([]);
+      expect(expanded.waiting.cards).toEqual([]);
     }, 3_000);
     const updatedAt = new Date().toISOString();
     subagent = { ...subagent, status: "failed", updatedAt };

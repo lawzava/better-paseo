@@ -10,11 +10,12 @@ import { tipProps } from "../cards/card-hints";
 import { useHover } from "../../ui/use-hover";
 import { hoverFill } from "../hover-fill";
 import { HoverControl, inlineTextStyle } from "../hover-control";
-import { LANE_STATUS, searchMessageKey, taskKey, type TaskCard } from "../model";
+import { LANE_STATUS, PENDING_LANES, searchMessageKey, taskKey, type TaskCard } from "../model";
 import { HOST_FONT, HOST_LINE, TaskText as Text, taskControlHeight, useTasksFontScale } from "../typography";
 import { StatusIcon, TaskCardView } from "../cards";
 import { statusMarkSize } from "../cards/status-icon";
 import { taskTokens } from "../cards/tokens";
+import { BOARD_STRINGS } from "./strings";
 
 const noop = () => {};
 
@@ -82,9 +83,9 @@ export function HiddenCount({ tasks, theme, language, fields, compact = false, o
   };
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const title = language === "zh" ? "被隐藏的任务" : "Hidden tasks";
-  const groups = (["needs_input", "running", "review"] as const).map((lane) => ({
+  const groups = PENDING_LANES.map((lane) => ({
     lane,
-    label: language === "zh" ? { needs_input: "待输入", running: "运行中", review: "待查看" }[lane] : { needs_input: "Waiting", running: "Running", review: "Review" }[lane],
+    label: BOARD_STRINGS[language].lanes[lane],
     tasks: tasks.filter((task) => task.lane === lane),
   })).filter((group) => group.tasks.length > 0);
   const label = language === "zh" ? `${tasks.length} 个被隐藏的任务` : `${tasks.length} hidden ${tasks.length === 1 ? "task" : "tasks"}`;

@@ -386,7 +386,8 @@ export function HoverPressable(
 
 /** A lane's colour: the hue of its status icon. */
 export function laneHue(theme: PluginTheme, lane: LaneId): string {
-  const status = taskTokens(theme).status;
+  const { status, foregroundMuted } = taskTokens(theme);
+  if (lane === "waiting") return foregroundMuted;
   return lane === "needs_input" ? status.warning : lane === "running" ? status.running : theme.colors.accent;
 }
 

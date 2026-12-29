@@ -4,12 +4,13 @@ import { useRpc } from "../../debug/use-rpc";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, Platform } from "react-native";
-import { tasksArchiveSubagentRpc, tasksCapabilitiesRpc, tasksReadRpc, tasksReadSubagentRpc, tasksStopRpc, tasksStoppedRpc, tasksUnarchiveRpc, tasksUnarchiveSubagentRpc, tasksUnreadRpc, tasksUnreadSubagentRpc } from "../../../shared/tasks-rpc";
+import { tasksArchiveSubagentRpc, tasksCapabilitiesRpc, tasksInspectWorkspaceArchiveRpc, tasksReadRpc, tasksReadSubagentRpc, tasksStopRpc, tasksStoppedRpc, tasksUnarchiveRpc, tasksUnarchiveSubagentRpc, tasksUnreadRpc, tasksUnreadSubagentRpc } from "../../../shared/tasks-rpc";
 import { readKey, taskKeyOn, type TaskCard, type TaskPermission, type TaskPermissionAction } from "../model";
 import { useTasksLanguage, type TasksLanguage } from "../i18n";
 import { confirmDialog } from "../../components/confirm-dialog";
 import { activeStopChildren, stopTargets } from "./stop-targets";
-import { archiveScope, type ArchiveScope } from "./archive-scope";
+import { ARCHIVE_BOARD_CHANGED, archiveDeadline, archiveScope, type ArchiveScope } from "./archive-scope";
+import { archiveWorkspaces, beginArchive } from "./archive-workspaces";
 import { ownerApi } from "../data/route-owner";
 
 /** One permission button the card draws. `open` jumps to the tab instead of answering. */
@@ -1009,9 +1010,6 @@ export interface ArchiveControl {
   press(agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean): void;
 }
 
-/** The daemon archives at once; past this the request has failed. */
-const ARCHIVE_TIMEOUT_MS = 15_000;
-
 /**
  * One archive controller for the whole board, through the host's own client
  * (`agents.ref(id).archive()`, Paseo's "Archive"). The card leaves the done
@@ -1019,14 +1017,18 @@ const ARCHIVE_TIMEOUT_MS = 15_000;
  */
 export function useArchiveControl(options: {
   paseo: PaseoApi;
-  toast?: Pick<ReturnType<typeof useToast>, "error">;
+  hostId: string;
+  toast?: Pick<ReturnType<typeof useToast>, "error"> & Partial<Pick<ReturnType<typeof useToast>, "show">>;
 }): ArchiveControl {
   const hostToast = useToast();
   const language = useTasksLanguage();
   const [pendingIds, setPendingIds] = useState<ReadonlyMap<string, ReadonlySet<PaseoApi>>>(() => new Map());
-  const latest = useRef({ paseo: options.paseo, toast: options.toast ?? hostToast, language });
+  const local = usePaseo();
+  const inspect = useRpc(tasksInspectWorkspaceArchiveRpc);
+  const pin = useMemo(() => ({ local, hostId: options.hostId }), [local, options.hostId]);
+  const next = { paseo: options.paseo, pin, inspect, toast: options.toast ?? hostToast, language };
+  const latest = useRef(next);
   // Taken at commit: a press reaches the board on screen, not a render React has yet to commit.
-  const next = { paseo: options.paseo, toast: options.toast ?? hostToast, language };
   useInsertionEffect(() => {
     latest.current = next;
   });
@@ -1034,7 +1036,7 @@ export function useArchiveControl(options: {
   const pendingRef = useRef(new Map<string, ReadonlySet<PaseoApi>>());
   const mountedRef = useRef(false);
 
-  useEffect(() => {
+  useInsertionEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -1053,50 +1055,89 @@ export function useArchiveControl(options: {
   }, []);
 
   const press = useCallback((agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean) => {
-    const zh = latest.current.language === "zh";
-    // The daemon that runs the task, taken now: on the all-hosts board the
-    // list of its children and every archive go to that host, even if the
-    // board changes while the confirmation is open.
+    const { pin, inspect, language } = latest.current;
+    const zh = language === "zh";
+    // Pin the owner at press time. Stop rather than reroute if the board
+    // no longer identifies the same task and host between operations.
     const paseo = owner ?? ownerApi(latest.current.paseo, agentId);
-    const busy = () => pendingRef.current.get(agentId)?.has(paseo) === true;
-    if (busy()) return;
-    const run = () => {
-      // Once confirmed: another host's task may show under the id by now, and this one is no longer the task pressed.
-      if (busy() || (stillOn && !stillOn())) return;
-      setPending(agentId, paseo, true);
-      const timeoutMessage = zh ? "归档请求没有响应。" : "The archive request did not answer.";
-      const progress = { detached: 0, archived: 0 };
-      const request = scope
-        ? archiveScope(paseo, agentId, scope, progress)
-        : withTimeout(Promise.resolve().then(() => paseo.agents.ref(agentId).archive()), ARCHIVE_TIMEOUT_MS, timeoutMessage);
-      void request
-        .catch((error: unknown) => {
-          if (!mountedRef.current) return;
-          const detail = shortError(error);
-          const partial = progress.detached || progress.archived
-            ? zh ? `已解除 ${progress.detached} 个关联，已归档 ${progress.archived} 个任务；请检查其余任务。` : `Detached ${progress.detached} and archived ${progress.archived}; check the remaining tasks.`
-            : "";
-          latest.current.toast.error(zh ? `归档失败：${detail}${partial}` : `Could not archive: ${detail}${partial ? ` ${partial}` : ""}`);
-        })
-        .finally(() => {
-          if (mountedRef.current) setPending(agentId, paseo, false);
-        });
+    const current = () => mountedRef.current && latest.current.pin === pin && (!stillOn || stillOn());
+    if (pendingRef.current.get(agentId)?.has(paseo) || !current()) return;
+    setPending(agentId, paseo, true);
+    const timeoutMessage = zh ? "归档请求没有响应。" : "The archive request did not answer.";
+    const boardChanged = zh ? "看板已更改，归档已停止。" : "Archive stopped because the board changed.";
+    const inform = (message: string) => {
+      const { toast } = latest.current;
+      if (toast.show) toast.show(message);
+      else toast.error(message);
     };
-    if (scope !== "tree") {
-      run();
-      return;
-    }
-    const title = zh ? "归档所有子任务？" : "Archive all subtasks?";
-    const message = zh ? "当前卡片和所有子任务都会归档。运行中的子任务将被中断。" : "This task and all subtasks will be archived. Running subtasks will be interrupted.";
-    const confirmLabel = zh ? "归档全部" : "Archive all";
-    const cancelLabel = zh ? "取消" : "Cancel";
-    if (Platform.OS === "web") {
-      void confirmDialog({ title, message, confirmLabel, cancelLabel, destructive: true }).then((yes) => {
-        if (yes && mountedRef.current) run();
+    const run = async () => {
+      if (!current()) {
+        if (mountedRef.current) latest.current.toast.error(boardChanged);
+        return;
+      }
+      const progress = { detached: 0, archived: 0 };
+      const group = beginArchive(paseo);
+      try {
+        const tasks = await archiveScope(paseo, agentId, scope, progress, current, timeoutMessage);
+        if (!mountedRef.current) return;
+        if (paseo !== pin.local) {
+          inform(zh
+            ? "任务已归档。远程工作区未更改，请在其主机上检查。"
+            : "Tasks archived. Remote workspaces were left unchanged. Check them on their host.");
+          return;
+        }
+        try {
+          const result = await archiveWorkspaces({ paseo, serverId: pin.hostId, tasks, asked: group.asked, inspect, current, zh });
+          if (mountedRef.current && result === "unsupported") inform(zh
+            ? "任务已归档。工作区未更改，请更新 Paseo 后再检查工作区。"
+            : "Tasks archived. Workspaces were left unchanged. Update Paseo to check them.");
+        } catch (error) {
+          if (!mountedRef.current) return;
+          if (error === ARCHIVE_BOARD_CHANGED) {
+            latest.current.toast.error(zh
+              ? "任务已归档。看板已更改，已停止检查工作区。"
+              : "Tasks archived. Workspace checks stopped because the board changed.");
+            return;
+          }
+          latest.current.toast.error(zh
+            ? "任务已归档。无法确认工作区归档，请在 Paseo 中检查工作区和警告。"
+            : "Tasks archived. Workspace archive not confirmed. Check workspaces and warnings in Paseo.");
+        }
+      } catch (error) {
+        if (!mountedRef.current) return;
+        const detail = error instanceof Error && error.message === timeoutMessage
+          ? timeoutMessage
+          : zh ? "请在 Paseo 中检查任务和连接。" : "Check the task and connection in Paseo.";
+        const partial = progress.detached || progress.archived
+          ? zh ? `已解除 ${progress.detached} 个关联，已归档 ${progress.archived} 个任务；请检查其余任务。` : `Detached ${progress.detached} and archived ${progress.archived}; check the remaining tasks.`
+          : "";
+        const message = error === ARCHIVE_BOARD_CHANGED ? boardChanged : zh ? `归档失败：${detail}` : `Could not archive: ${detail}`;
+        latest.current.toast.error(partial ? `${message}${zh ? "" : " "}${partial}` : message);
+      } finally {
+        group.finish();
+      }
+    };
+    const confirmTree = () => {
+      const title = zh ? "归档所有子任务？" : "Archive all subtasks?";
+      const message = zh ? "当前卡片和所有子任务都会归档。运行中的子任务将被中断。" : "This task and all subtasks will be archived. Running subtasks will be interrupted.";
+      const confirmLabel = zh ? "归档全部" : "Archive all";
+      const cancelLabel = zh ? "取消" : "Cancel";
+      if (Platform.OS === "web") return confirmDialog({ title, message, confirmLabel, cancelLabel, destructive: true });
+      return new Promise<boolean>((resolve) => {
+        Alert.alert(title, message, [
+          { text: cancelLabel, style: "cancel", onPress: () => resolve(false) },
+          { text: confirmLabel, style: "destructive", onPress: () => resolve(true) },
+        ]);
       });
-      return;
-    }
-    Alert.alert(title, message, [{ text: cancelLabel, style: "cancel" }, { text: confirmLabel, style: "destructive", onPress: run }]);
+    };
+    const request = scope === "tree"
+      ? archiveDeadline(current, timeoutMessage, 120_000)(confirmTree).then((yes) => yes === true ? run() : undefined)
+      : run();
+    void request.catch(() => {
+      if (mountedRef.current) latest.current.toast.error(zh ? "无法确认归档，请重试。" : "Could not confirm archive. Try again.");
+    }).finally(() => {
+      if (mountedRef.current) setPending(agentId, paseo, false);
+    });
   }, [setPending]);
 
   const pending = useCallback((agentId: string, owner?: PaseoApi) => (owner ? pendingIds.get(agentId)?.has(owner) === true : pendingIds.has(agentId)), [pendingIds]);

@@ -17,6 +17,7 @@ describe("tasks settings", () => {
     expect(DEFAULT_TASKS_SETTINGS).toEqual({
       enabled: true,
       density: "standard",
+      linear: { organization: "", teamKeys: "" },
       card: { ...CARD_PRESETS.standard.fields, labelLimit: "2" },
       mobile: { compactCards: false },
       board: { doneWindow: "7d", hideSubtasks: false, laneWidth: "default", showArchived: true, showEmptyGroups: true, autoCollapseEmptyLanes: false, chatFirst: true },

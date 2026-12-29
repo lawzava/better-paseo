@@ -18,12 +18,14 @@ vi.hoisted(() => {
 
 vi.mock("react-native", async () => import("./helpers/rn-mock"));
 const folder = vi.hoisted(() => ({
+  external: vi.fn(async (_url: string) => {}),
   touch: false,
   reveal: vi.fn<(_input: { cwd: string; path: string }) => Promise<{ revealed: string | null; error: string | null }>>(),
   error: vi.fn(),
 }));
 vi.mock("@getpaseo/plugin/client", async (original) => ({
   ...await original<object>(),
+  openExternalUrl: folder.external,
   useWorkspaceLayout: undefined,
   useRpc: () => folder.reveal,
 }));
@@ -96,6 +98,8 @@ import { DetailActionBar, TaskCardView, TaskDetailCards, taskTokens, type TaskCa
 import { SidebarOverview } from "../../client/tasks/board/sidebar-overview";
 import { BOARD_STRINGS } from "../../client/tasks/board/strings";
 import { CardButton } from "../../client/tasks/cards/action-buttons";
+import { LinearProvider } from "../../client/tasks/cards/linear-provider";
+import { CardHints } from "../../client/tasks/cards/card-hints";
 import { ActionRow } from "../../client/tasks/cards/action-row";
 import { TasksTypographyScale } from "../../client/tasks/typography";
 import { OVERLAY_ROW_Z } from "../../client/tasks/cards/task-card";
@@ -189,7 +193,7 @@ it("lifts the sidebar overview like a task card while its controls hover indepen
   const { card, borderStrong } = taskTokens(THEME);
   const renderer = await render(React.createElement(SidebarOverview, {
     theme: THEME, language: "en", compact: false, hideSubtasks: false,
-    counts: { needs_input: 0, running: 3, review: 1, done: 12, archived: 68 }, onOpen: vi.fn(), onToggle: vi.fn(),
+    counts: { needs_input: 0, running: 3, waiting: 2, review: 1, done: 12, archived: 68 }, onOpen: vi.fn(), onToggle: vi.fn(),
   }));
   const host = (id: string) => renderer.root.find((node) => typeof node.type === "string" && node.props.testID === id);
   const style = () => host("sidebar-overview").props.style;
@@ -210,7 +214,7 @@ it("draws the sidebar subtask toggle as the board's icon switch with badge and h
   const onToggle = vi.fn();
   const renderer = await render(React.createElement(SidebarOverview, {
     theme: THEME, language: "zh", compact: false, hideSubtasks: false, hiddenSubtasks: 78,
-    counts: { needs_input: 1, running: 6, review: 76, done: 17, archived: 58 }, onOpen: vi.fn(), onToggle,
+    counts: { needs_input: 1, running: 6, waiting: 2, review: 76, done: 17, archived: 58 }, onOpen: vi.fn(), onToggle,
   }));
   const host = (id: string) => renderer.root.find((node) => typeof node.type === "string" && node.props.testID === id);
   const icon = () => host("sidebar-overview-subtasks").find((node) => String(node.type) === "Icon").props.name;
@@ -223,7 +227,7 @@ it("draws the sidebar subtask toggle as the board's icon switch with badge and h
   await act(async () => {
     renderer.update(React.createElement(SidebarOverview, {
       theme: THEME, language: "zh", compact: false, hideSubtasks: true, hiddenSubtasks: 78,
-      counts: { needs_input: 1, running: 6, review: 76, done: 17, archived: 58 }, onOpen: vi.fn(), onToggle,
+      counts: { needs_input: 1, running: 6, waiting: 2, review: 76, done: 17, archived: 58 }, onOpen: vi.fn(), onToggle,
     }));
   });
   expect(icon()).toBe("ListTree");
@@ -234,6 +238,58 @@ it("draws the sidebar subtask toggle as the board's icon switch with badge and h
 });
 
 describe("TaskCardView on web", () => {
+  it("keeps Linear on minimal compact cards and isolates pointer and keyboard activation", async () => {
+    const onSelect = vi.fn();
+    const onOpen = vi.fn();
+    const base = props("sample-running").card;
+    const location = { ...base.location, branch: "user/Eng-72-fix", linearIssues: [{ id: "ENG-72", organization: "remote" }] };
+    const card = { ...base, location, host: { id: "other", label: "Other", local: false, online: true } };
+    const fields = { ...CARD_PRESETS.minimal.fields, labelLimit: CARD_PRESETS.minimal.labelLimit };
+    const view = (card: TaskCard) => React.createElement(LinearProvider, {
+      hostId: "own", settings: { organization: "local", teamKeys: "WEB" },
+      children: React.createElement(TaskCardView, props(base.id, { card, fields, hostId: "own", compact: true, onSelect, onOpen })),
+    });
+    const renderer = await render(view(card));
+    const badge = () => renderer.root.find((node) => typeof node.type === "string" && node.props.testID === "pill-linear");
+    try {
+      expect(texts(badge())).toContain("ENG-72");
+      expect(badge().props.accessibilityRole).toBe("link");
+      expect(badge().props.accessibilityLabel).toContain("在 Linear");
+      expect(nestedButtons(renderer.root)).toEqual([]);
+      folder.external.mockClear();
+      for (const key of ["Enter", " "]) {
+        const event = { key, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+        await act(async () => badge().props.onKeyDown(event));
+        expect(event.preventDefault).toHaveBeenCalledOnce();
+        expect(event.stopPropagation).toHaveBeenCalledOnce();
+      }
+      const stopPropagation = vi.fn();
+      await act(async () => badge().props.onClick({ stopPropagation, preventDefault: vi.fn() }));
+      expect(stopPropagation).toHaveBeenCalledOnce();
+      expect(folder.external.mock.calls).toEqual(Array(3).fill(["https://linear.app/remote/issue/ENG-72"]));
+      await act(async () => renderer.update(view({ ...card, location: { ...location, linearIssues: undefined } })));
+      expect(texts(badge())).toContain("ENG-72");
+      expect(badge().props.accessibilityRole).toBeUndefined();
+      expect(badge().props.accessibilityLabel).toBe("ENG-72");
+      expect(badge().props.tabIndex).toBeUndefined();
+      expect(badge().props.onKeyDown).toBeUndefined();
+      expect(badge().props.dataSet?.bchint).toBeUndefined();
+      expect(renderer.root.findByType(CardHints).props.texts.current.has("linear")).toBe(false);
+      await act(async () => badge().props.onClick({ stopPropagation, preventDefault: vi.fn() }));
+      expect(stopPropagation).toHaveBeenCalledTimes(2);
+      expect(folder.external).toHaveBeenCalledTimes(3);
+      // The local team is allowed here, but its organization still cannot supply a remote URL.
+      await act(async () => renderer.update(view({ ...card, location: { ...base.location, branch: "web-2" } })));
+      expect(badge().props.accessibilityLabel).toBe("WEB-2");
+      await act(async () => badge().props.onClick({ stopPropagation, preventDefault: vi.fn() }));
+      expect(folder.external).toHaveBeenCalledTimes(3);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(onOpen).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+
   it("keeps question answers below the divider and the open action above it", async () => {
     const card = sampleCards(NOW).find((item) => item.id === "sample-question")!;
     const onOpen = vi.fn();
@@ -1243,7 +1299,10 @@ describe("TaskCardView details", () => {
       React.createElement(
         React.Fragment,
         null,
-        React.createElement(TaskCardView, props("sample-running", { onOpen, onSelect })),
+        React.createElement(TaskCardView, props("sample-running", { onOpen, onSelect, card: {
+          ...props("sample-running").card, location: { ...props("sample-running").card.location, branch: "eng-7",
+            linearIssues: [{ id: "ENG-7", organization: "example" }] },
+        } })),
         React.createElement(TaskCardView, props("sample-child-1", { onOpen, onSelect })),
       ),
     );
@@ -1251,8 +1310,12 @@ describe("TaskCardView details", () => {
     /** A click with the system's count, on a card or on something else (the details panel). */
     const click = (id: string | null, detail: number) => {
       let stopped = false;
-      const event = { detail, preventDefault() {}, stopPropagation: () => void (stopped = true) } as unknown as MouseEvent;
+      const badge = id === "pill-linear" ? renderer.root.find((node) => typeof node.type === "string" && node.props.testID === id) : null;
+      const target = badge ? { closest: (selector: string) => selector === `[data-testid="${badge.props.testID}"]` ? badge : null } : null;
+      const event = { detail, target, preventDefault() {}, stopPropagation: () => void (stopped = true) } as unknown as MouseEvent;
       for (const listener of listeners) listener(event);
+      if (!stopped && badge) badge.props.onClick(event);
+      if (badge) id = "sample-running";
       if (!stopped && id) surface(id).props.onPress({ nativeEvent: event });
     };
     const chosen = () => onSelect.mock.calls.map(([card]) => card.id);
@@ -1273,6 +1336,22 @@ describe("TaskCardView details", () => {
       expect(chosen()).toEqual(["sample-child-1"]);
       expect(onOpen.mock.calls).toEqual([["sample-child-1"]]);
     }
+
+    // A moving lane can put the other card's issue under the second click.
+    folder.external.mockClear();
+    onOpen.mockClear();
+    onSelect.mockClear();
+    click("sample-child-1", 1);
+    click("pill-linear", 2);
+    expect(onOpen.mock.calls).toEqual([["sample-child-1"]]);
+    expect(folder.external).not.toHaveBeenCalled();
+    onOpen.mockClear();
+    onSelect.mockClear();
+    click("pill-linear", 1);
+    click("pill-linear", 2);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(folder.external).toHaveBeenCalledWith("https://linear.app/example/issue/ENG-7");
 
     // A third click, a click elsewhere in between, and Enter (no count) open nothing.
     onOpen.mockClear();
@@ -1540,9 +1619,9 @@ describe("TaskCardView hover hints", () => {
       await act(async () => renderer.update(React.createElement(TaskCardView, separate)));
       expect(texts(root.find((node) => typeof node.type === "string" && node.props.testID === "pill-thinking"))).toEqual(["Medium"]);
       expect(await show("thinking", { left: 112, top: 140, width: 40, height: 20 })).toBe("思考强度：Medium");
-      const waiting = { ...separate.card, waitingOnSubtasks: true, waitingOn: 2, stoppable: false };
+      const waiting = { ...separate.card, lane: "waiting", status: "waiting", waitingOnSubtasks: true, waitingOn: 2, stoppable: false } as const;
       await act(async () => renderer.update(React.createElement(TaskCardView, { ...separate, card: waiting })));
-      expect(await show("status", { left: 112, top: 80, width: 16, height: 20 })).toBe("状态：运行中\n等待 2 项完成");
+      expect(await show("status", { left: 112, top: 80, width: 16, height: 20 })).toBe("状态：等待中\n2 个子智能体");
       await act(async () => renderer.unmount());
       expect(listeners.size).toBe(0);
     } finally {

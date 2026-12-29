@@ -49,6 +49,7 @@ function emptyLanes(): Record<LaneId, LaneModel> {
   return {
     needs_input: { id: "needs_input", cards: [], hasMore: false, loading: false },
     running: { id: "running", cards: [], hasMore: false, loading: false },
+    waiting: { id: "waiting", cards: [], hasMore: false, loading: false },
     review: { id: "review", cards: [], hasMore: false, loading: false },
     done: { id: "done", cards: [], hasMore: false, loading: false },
     archived: { id: "archived", cards: [], hasMore: false, loading: false },
@@ -273,9 +274,17 @@ describe("Invariant 2: Multi-host taskKey isolation across filterLanes, summariz
     const expanded = withSubagentCards(lanes);
     const filtered = filterLanes(expanded, { ...EMPTY_FILTERS, hideSubtasks: true });
 
-    // Both running subtasks ("shared-id" under parentOwn and "remote-child" under remoteParent) are listed on visible parent cards!
-    expect(filtered.running.cards.map((card) => taskKey(card))).toEqual([taskKey(parentOwn)]);
+    // Only the local provider subagent shares its parent's lane. The remote child keeps its own card.
+    expect(filtered.running.cards.map((card) => taskKey(card))).toEqual([taskKey(parentOwn), taskKey(remoteChild)]);
     expect(filtered.needs_input.cards.map((card) => taskKey(card))).toEqual([taskKey(remoteParent)]);
+
+    // In the same lane, the remote parent must still fold its child despite the local subagent's identical id.
+    const sameLane = emptyLanes();
+    sameLane.running.cards = [parentOwn, { ...remoteParent, lane: "running", status: "running" }, remoteChild];
+    const together = withSubagentCards(sameLane);
+    expect(together.running.cards.filter((card) => card.id === "shared-id")).toHaveLength(2);
+    const folded = filterLanes(together, { ...EMPTY_FILTERS, hideSubtasks: true });
+    expect(folded.running.cards.map((card) => taskKey(card))).toEqual([taskKey(parentOwn), taskKey(remoteParent)]);
   });
 
   it("isolates search firstMessages and archived detached folding across hosts with colliding card ids (property sweep)", () => {
@@ -351,6 +360,7 @@ describe("Invariant 2: Multi-host taskKey isolation across filterLanes, summariz
       const summary = summarizeCountLanes(lanes, true, scope);
       expect(summary.counts.needsInput).toBe(combined.needs_input.cards.length);
       expect(summary.counts.running).toBe(combined.running.cards.length);
+      expect(summary.counts.waiting).toBe(combined.waiting.cards.length);
       expect(summary.counts.review).toBe(combined.review.cards.length);
     }
   });
@@ -374,7 +384,7 @@ describe("Invariant 2: Multi-host taskKey isolation across filterLanes, summariz
         for (let i = 0; i < n; i++) {
           const id = pick(rng, idPool);
           if (byId.has(id)) continue;
-          const lane = pick(rng, ["needs_input", "running", "review", "done"] as const);
+          const lane = pick(rng, ["needs_input", "running", "waiting", "review", "done"] as const);
           const hasSub = host.local && rng() < 0.4;
           const subLane = pick(rng, ["running", "review", "done"] as const);
           const subId = pick(rng, idPool.filter((cand) => cand !== id));
@@ -397,7 +407,7 @@ describe("Invariant 2: Multi-host taskKey isolation across filterLanes, summariz
           });
           hostLanes[lane].cards.push(card);
           byId.set(id, card);
-          if (lane === "needs_input" || lane === "running" || lane === "review") countLanes[lane].cards.push(card);
+          if (lane !== "done") countLanes[lane].cards.push(card);
           else if (hasSub) providerParents.push(card);
         }
 
@@ -406,6 +416,7 @@ describe("Invariant 2: Multi-host taskKey isolation across filterLanes, summariz
           counts: {
             needsInput: hostLanes.needs_input.cards.length,
             running: hostLanes.running.cards.length,
+            waiting: hostLanes.waiting.cards.length,
             review: hostLanes.review.cards.length,
             done: hostLanes.done.cards.length,
             archived: 0,
@@ -448,6 +459,7 @@ describe("Invariant 2: Multi-host taskKey isolation across filterLanes, summariz
 
       expect(sidebarCounts.needsInput).toBe(boardShown.needs_input.cards.length);
       expect(sidebarCounts.running).toBe(boardShown.running.cards.length);
+      expect(sidebarCounts.waiting).toBe(boardShown.waiting.cards.length);
       expect(sidebarCounts.review).toBe(boardShown.review.cards.length);
     }
   });

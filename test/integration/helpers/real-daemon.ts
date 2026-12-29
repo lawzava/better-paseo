@@ -73,7 +73,7 @@ export async function freePort(): Promise<number> {
 export interface PrivateDaemon {
   home: string;
   host: string;
-  /** Agent records to load at the next start: `home/agents/<cwd slug>/<id>.json`, as Paseo stores them. */
+  /** Legacy JSON records under `home/agents/<cwd slug>/<id>.json`. Seed before first start on Paseo 0.23. */
   writeAgentRecord(record: StoredAgentRecord): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -87,7 +87,8 @@ export interface StoredAgentRecord {
   id: string;
   provider: string;
   cwd: string;
-  workspaceId: string;
+  /** Without a legacy stamp, the daemon backfills the workspace from cwd at startup. */
+  workspaceId?: string;
   title: string;
   createdAt: string;
   updatedAt: string;

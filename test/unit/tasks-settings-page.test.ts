@@ -319,6 +319,22 @@ describe("Tasks settings entry", () => {
 });
 
 describe("Tasks half of the settings page", () => {
+  it("saves Linear workspace and teams together on this host, not on the device", async () => {
+    const api = makeSettings();
+    const r = panel(true);
+    const input = (label: string, value: string) => act(() => byLabel(r, label).props.onChangeText(value));
+    input("Workspace slug", "https://linear.app.invalid");
+    const save = () => byLabel(r, "Save Linear settings");
+    expect(save().props.disabled).toBe(true);
+    input("Workspace slug", " Example-Team ");
+    input("Team keys", "mobile, Web");
+    await act(async () => save().props.onPress());
+    expect(api.save).toHaveBeenCalledWith(expect.objectContaining({
+      linear: { organization: "example-team", teamKeys: "MOBILE, WEB" },
+    }), "r1");
+    expect(deviceTasksStore().snapshot().values).not.toHaveProperty("linear");
+  });
+
   it.each([false, true])("places sidebar settings before preview and archive control with enable (compact=%s)", async (compact) => {
     const api = makeSettings();
     const r = panel(compact);
@@ -343,16 +359,16 @@ describe("Tasks half of the settings page", () => {
     const r = panel(false);
     await act(async () => deviceTasksStore().update({ showArchived: true }));
     const frames = await settleHostLayout(() => byTestID(r, "sidebar-overview")[0]!, { width, wrapText: true });
-    const cells = ["needs_input", "running", "review", "done", "archived"].map((lane) => frames.get(byTestID(r, "sidebar-overview-" + lane)[0]!)!);
+    const cells = ["needs_input", "running", "waiting", "review", "done", "archived"].map((lane) => frames.get(byTestID(r, "sidebar-overview-" + lane)[0]!)!);
     for (const cell of cells) {
       expect(cell.left).toBeGreaterThanOrEqual(0);
       expect(cell.left + cell.width).toBeLessThanOrEqual(width);
       expect(cell.width).toBeGreaterThanOrEqual(44);
     }
-    expect(new Set(cells.slice(0, 3).map((cell) => cell.top)).size).toBe(1);
-    expect(cells[3]!.top).toBeGreaterThan(cells[0]!.top);
-    expect(cells[4]!.top).toBe(cells[3]!.top);
-    expect(cells[3]!.width).toBeGreaterThan(cells[0]!.width);
+    expect(new Set(cells.slice(0, 4).map((cell) => cell.top)).size).toBe(1);
+    expect(cells[4]!.top).toBeGreaterThan(cells[0]!.top);
+    expect(cells[5]!.top).toBe(cells[4]!.top);
+    expect(cells[4]!.width).toBeGreaterThan(cells[0]!.width);
     act(() => r.unmount());
   });
 
@@ -440,7 +456,7 @@ describe("Tasks half of the settings page", () => {
     expect(byTestID(r, "tasks-sidebar-preview-running")).toHaveLength(0);
   });
 
-  it.each([ ["all", 3], ["input-only", 1], ["none", 0] ] as const)("shows sidebar count preview for %s", async (count, expected) => {
+  it.each([ ["all", 4], ["input-only", 1], ["none", 0] ] as const)("shows sidebar count preview for %s", async (count, expected) => {
     makeSettings({ values: { ...DEFAULT_TASKS_SETTINGS, sidebar: { count } } });
     const r = panel(false);
     await act(async () => radio(r, "Sidebar style", "Classic").props.onPress());
@@ -456,11 +472,11 @@ describe("Tasks half of the settings page", () => {
     await act(async () => radio(r, "Sidebar style", "Classic").props.onPress());
     const preview = byTestID(r, "tasks-sidebar-preview")[0]!;
     expect(preview.findAll((node) => typeof node.type === "string" && node.props.testID?.startsWith("tasks-sidebar-preview-"))).toHaveLength(0);
-    await act(async () => byLabel(r, "Waiting · Running · Review").props.onPress());
+    await act(async () => byLabel(r, "Needs input · Running · Waiting · Review").props.onPress());
     expect(api.save).not.toHaveBeenCalled();
     expect(deviceTasksStore().snapshot().values?.sidebarCount).toBe("all");
     const updatedPreview = byTestID(r, "tasks-sidebar-preview")[0]!;
-    expect(updatedPreview.findAll((node) => typeof node.type === "string" && node.props.testID?.startsWith("tasks-sidebar-preview-"))).toHaveLength(3);
+    expect(updatedPreview.findAll((node) => typeof node.type === "string" && node.props.testID?.startsWith("tasks-sidebar-preview-"))).toHaveLength(4);
 
     // Resetting defaults clears the local sidebarCount override and resets the host's fallback sidebar count.
     await act(async () => button(r, "Reset · Restore the Tasks defaults").props.onPress());
@@ -523,7 +539,7 @@ describe("Tasks half of the settings page", () => {
     const scroll = byTestID(r, "tasks-preview-tabs-scroll")[0]!;
     expect(scroll.props.horizontal).toBe(true);
     const tabs = scroll.findAll((node) => (node.type as unknown) === "Pressable" && node.props.accessibilityRole === "tab");
-    expect(tabs).toHaveLength(4);
+    expect(tabs).toHaveLength(5);
     act(() => tabs[1]!.props.onPress());
     expect(byTestID(r, "tasks-preview-lane-running")).toHaveLength(1);
   });
@@ -758,6 +774,15 @@ describe("Tasks half of the settings page", () => {
     const r = panel();
     await act(async () => byLabel(r, "Git status").props.onPress());
     expect(api.save).not.toHaveBeenCalled();
+  });
+
+  it("preserves host Linear settings when restoring the Tasks defaults", async () => {
+    const linear = { organization: "example", teamKeys: "ENG, WEB" };
+    const api = makeSettings({ values: { ...applyDensity(STOCK_SETTINGS, "full"), linear } });
+    const r = panel();
+    await act(async () => button(r, "Reset · Restore the Tasks defaults").props.onPress());
+    await act(async () => button(r, "Confirm · Restore the Tasks defaults").props.onPress());
+    expect(lastSaved(api)).toEqual({ ...STOCK_SETTINGS, linear });
   });
 
   it("reset asks first, then keeps the board on", async () => {

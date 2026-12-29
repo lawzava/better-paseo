@@ -52,7 +52,7 @@ export type DoneWindow = (typeof DONE_WINDOWS)[number];
 export const LANE_WIDTHS = ["narrow", "default", "wide"] as const;
 export type LaneWidth = (typeof LANE_WIDTHS)[number];
 
-/** `all` draws needs input, running and review; records saved as "running-and-input" read as the default, `all`. */
+/** `all` draws needs input, running, waiting and review; records saved as "running-and-input" read as the default, `all`. */
 export const SIDEBAR_COUNTS = ["all", "input-only", "none"] as const;
 export type SidebarCount = (typeof SIDEBAR_COUNTS)[number];
 
@@ -159,6 +159,8 @@ export const tasksSettingsSchema = z.object({
   /** The density the card switches were last set from; `custom` after a hand edit. */
   density: z.enum(DENSITIES).catch("standard"),
   card: cardSchema,
+  linear: z.object({ organization: z.string().catch(""), teamKeys: z.string().catch("") })
+    .catch({ organization: "", teamKeys: "" }),
   mobile: z.object({ compactCards: flag(false) }).catch({ compactCards: false }),
   board: z
     .object({

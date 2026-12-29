@@ -9,6 +9,7 @@ import { useRpc } from "../../debug/use-rpc";
 import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
 import { TASKS_SETTINGS, effectiveCard, type SidebarCount, type TasksSettings } from "../../../shared/tasks-settings";
 import { StatusIcon, useTaskTokens } from "../cards";
+import { LinearProvider } from "../cards/linear-provider";
 import { filterLanes, holdTasksHandoff, summarizeCountLanes, useTasks, withSubagentCards, type CountScope, type SidebarCounts } from "../data";
 import { firstPromptsVersion, subscribeFirstPrompts } from "../data/first-prompt";
 import { searchPromptFor } from "../data/search-first-prompts";
@@ -67,7 +68,11 @@ export function TasksSidebarEntry(props: PluginSidebarItemProps & { placeholder?
   const label = BOARD_STRINGS[language].name;
   const countMode = settings.sidebar.count;
   if (!overview && countMode === "none") return <TasksRow {...props} label={label} />;
-  return <ActiveSidebarEntry {...props} label={label} settings={settings} overview={overview} mode={countMode === "none" ? "all" : countMode} />;
+  return (
+    <LinearProvider hostId={props.host.id} settings={settings.linear}>
+      <ActiveSidebarEntry {...props} label={label} settings={settings} overview={overview} mode={countMode === "none" ? "all" : countMode} />
+    </LinearProvider>
+  );
 }
 
 /**
@@ -401,6 +406,7 @@ function OverviewTasksEntry(props: PluginSidebarItemProps & { settings: TasksSet
             counts={{
               needs_input: ready ? lanes.needs_input.cards.length : null,
               running: ready ? lanes.running.cards.length : null,
+              waiting: ready ? lanes.waiting.cards.length : null,
               review: ready ? lanes.review.cards.length : null,
               done: history && !lanes.done.initialLoading ? lanes.done.cards.length : null,
               archived: options.includeArchived ? (history && !lanes.archived.initialLoading ? lanes.archived.cards.length : null) : undefined,

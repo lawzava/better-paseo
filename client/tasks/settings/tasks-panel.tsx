@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import {
@@ -40,6 +40,7 @@ import { TitleGenerationSettings } from "./title-generation";
 import { HiddenCount, hiddenExampleCard } from "../board/hidden-count";
 import { FieldPreview } from "./field-preview";
 import { OpenTasksShortcut } from "./open-shortcut";
+import { normalizeLinearSettings } from "../linear";
 
 /**
  * The Tasks half of Better Paseo's settings page: the switch, the preview
@@ -286,6 +287,36 @@ function ModuleResetRow({ module, strings, look, onRestore }: {
   );
 }
 
+function LinearSettings({ values, words, look, saving, commit }: {
+  values: TasksSettings; words: TasksSettingsStrings["linear"]; look: PageLook; saving: boolean; commit: TasksForm["commit"];
+}) {
+  const { tokens } = look;
+  const [draft, setDraft] = useState(values.linear);
+  const next = normalizeLinearSettings(draft);
+  const unchanged = next?.organization === values.linear.organization && next.teamKeys === values.linear.teamKeys;
+  const input = (field: keyof TasksSettings["linear"], label: string, placeholder: string) => (
+    <TextInput accessibilityLabel={label} value={draft[field]} editable={!saving}
+      autoCapitalize="none" autoCorrect={false} placeholder={placeholder} placeholderTextColor={tokens.foregroundSubtle}
+      onChangeText={(text) => setDraft((current) => ({ ...current, [field]: text }))}
+      style={[styles.linearInput, settingsTextStyle(tokens, -1), {
+        color: tokens.foreground, borderColor: tokens.v2.border, backgroundColor: tokens.v2.surface0, fontFamily: tokens.fontMono,
+      }]} />
+  );
+  return (
+    <Section title={words.title} look={look}>
+      <SettingRow first title={words.workspace} description={words.workspaceHint} look={look}
+        below={input("organization", words.workspace, "example-team")} />
+      <SettingRow title={words.teams} description={words.teamsHint} look={look}
+        below={input("teamKeys", words.teams, "ENG, WEB")} />
+      <RowBlock look={look}>
+        {!next ? <Note text={words.invalid} look={look} danger /> : null}
+        <PlainButton label={words.save} look={look} disabled={!next || unchanged || saving}
+          onPress={() => { if (next) void commit({ ...values, linear: next }); }} />
+      </RowBlock>
+    </Section>
+  );
+}
+
 /**
  * The Tasks half of the settings page: the switch, sidebar counts, preview,
  * and the board options. Wide, board display options sit beside title
@@ -356,6 +387,8 @@ export function TasksSettingsPanel({ look, theme, side, hostId, layout }: { look
 
   const values = settings.values;
   const card = values.card;
+  const linear = <LinearSettings key={JSON.stringify([hostId, values.linear])} look={look} words={strings.linear}
+    values={values} saving={settings.saving} commit={commit} />;
   const densities: Density[] = values.density === "custom" ? [...DENSITY_PRESETS, "custom"] : [...DENSITY_PRESETS];
 
   const cards = (
@@ -474,7 +507,7 @@ export function TasksSettingsPanel({ look, theme, side, hostId, layout }: { look
             <View style={{ maxWidth: 390 }}>
               <SidebarOverview theme={theme} language={language} compact={look.compact} hideSubtasks={values.board.hideSubtasks}
                 hiddenSubtasks={values.board.hideSubtasks ? 2 : 0}
-                counts={{ needs_input: 0, running: 2, review: 2, done: 16, archived: values.board.showArchived ? 65 : undefined }} />
+                counts={{ needs_input: 0, running: 2, waiting: 2, review: 2, done: 16, archived: values.board.showArchived ? 65 : undefined }} />
             </View>
           </TasksTypography>
         ) : null}
@@ -501,8 +534,8 @@ export function TasksSettingsPanel({ look, theme, side, hostId, layout }: { look
                 <Icon name="SquareKanban" size={16} color={theme.colors.foregroundMuted} />
                 <TaskText style={{ flex: 1, fontSize: HOST_FONT.base, color: theme.colors.foregroundMuted }}>{BOARD_STRINGS[language].name}</TaskText>
                 {values.sidebar.count !== "none" ? <HiddenCount theme={theme} language={language} fields={effectiveCard(values, look.compact)} compact={look.compact} hostId={hostId} tasks={[hiddenExampleCard(language)]} /> : null}
-                <View accessible accessibilityLabel={sidebarCountText(sidebarCountParts({ needsInput: 2, running: 1, review: 1 }, values.sidebar.count), language)} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  {sidebarCountParts({ needsInput: 2, running: 1, review: 1 }, values.sidebar.count).map((part) => (
+                <View accessible accessibilityLabel={sidebarCountText(sidebarCountParts({ needsInput: 2, running: 1, waiting: 1, review: 1 }, values.sidebar.count), language)} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  {sidebarCountParts({ needsInput: 2, running: 1, waiting: 1, review: 1 }, values.sidebar.count).map((part) => (
                     <View key={part.lane} testID={`tasks-sidebar-preview-${part.lane}`} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
                       <StatusIcon kind={LANE_STATUS[part.lane]} size={14} theme={theme} animated={false} />
                       <TaskText style={{ fontSize: HOST_FONT.sm, fontWeight: part.lane === "needs_input" ? "600" : "400", color: part.lane === "needs_input" ? taskTokens(theme).status.warning : theme.colors.foregroundMuted }}>{part.count}</TaskText>
@@ -605,11 +638,12 @@ export function TasksSettingsPanel({ look, theme, side, hostId, layout }: { look
       {side ? (
         <View style={styles.columns}>
           <View style={styles.column}>{cards}{board}</View>
-          <View style={styles.column}><TitleGenerationSettings look={look} />{reset}</View>
+          <View style={styles.column}>{linear}<TitleGenerationSettings look={look} />{reset}</View>
         </View>
       ) : (
         <>
           {cards}
+          {linear}
           <TitleGenerationSettings look={look} />
           {board}
           {reset}
@@ -620,6 +654,7 @@ export function TasksSettingsPanel({ look, theme, side, hostId, layout }: { look
 }
 
 const styles = StyleSheet.create({
+  linearInput: { alignSelf: "stretch", minHeight: 32, borderWidth: 1, borderRadius: radiusV2.block, paddingHorizontal: space.sm },
   panel: { gap: space.xl },
   section: { gap: space.sm },
   columns: { flexDirection: "row", alignItems: "flex-start", gap: space.xl },

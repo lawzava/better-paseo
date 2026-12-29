@@ -74,7 +74,7 @@ The timeline film follows one turn on iPhone from its plan to the reply, steps t
   [Block details](#block-details).
 - **Block-by-block streaming replies.** Finished Markdown blocks are cached while growing code and
   tables are repaired.
-- **Tasks board.** Agents from selected hosts by state (waiting, running, to review, done and
+- **Tasks board.** Agents from selected hosts by state (needs input, running, waiting, to review, done and
   archived), with Paseo's label colours and project icons, Stop, Mark as read, Archive and
   permission buttons on the card, and a details view with the running turn's clock and tokens, the
   first prompt, the last reply, subtasks and usage. See [Tasks board](#tasks-board).
@@ -817,11 +817,12 @@ to view together. On a multi-host board, each card and its details identify the 
 Remote cards omit **Stop**, **Mark as read**, **Keep unread** and automatic title updates.
 When a host goes offline, its cards show the last known state.
 
-The board groups tasks by state: **waiting** (oldest wait first), **running** (longest first),
+The board groups tasks by state: **needs input** (oldest request first), **running** (longest first),
+**waiting** (turn ended, work still pending, oldest update first),
 **to review** (finished unread, or failed), **done** (last 7 days by default, 50 at a time) and
-**archived** (archived agents, and those of archived workspaces, in the same window). A parent
-whose own turn has ended stays in running while a subtask still runs or waits, timed by their work;
-a failed parent stays in to review.
+**archived** (archived agents, and those of archived workspaces, in the same window).
+Waiting covers background work and other agents. The card shows the last update, not when
+the wait began. A count alone does not identify a process or give the board a turn to stop.
 
 The board is on by default. Its switch heads both tabs of the settings page, and the Tasks tab
 follows it with a live preview of the board. Turned off, there is no sidebar entry or Command Center item, no agent
@@ -840,6 +841,11 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
   folder or path, labels led by a tag in Paseo's label colour, and the linked PR. Model, branch,
   folder and path copy on a press. The footer holds the timer (a running turn's start, then how
   long it has run) and the card's buttons. Which fields show is set by **Card density**.
+- **Issue keys** appear even on minimal phone cards. Linked badges open Linear without
+  selecting the card. Plain text is only a possible key: `node-20` in a branch or
+  `UTF-8` in a PR title can match without referring to an issue.
+  On compact cards in touch browsers, long-press the card body for the menu.
+  Holding the issue key does not open the menu consistently across browsers.
 - Label colours follow Paseo's label definitions, and project icons are the ones Paseo shows in its
   sidebar.
 - The status marks are Paseo's own sidebar marks. A failed card is tinted red. The timer of a
@@ -853,7 +859,7 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
   it lists up to eight rows at a time. Scroll for more or select a row to locate the child’s card.
 - **Stop**, behind a Power icon, leads the buttons. It asks
   for a second press on web and in the system dialog on iOS and Android. A parent can stop alone or
-  with its running children. On a waiting desktop card Stop moves to the menu and the details,
+  with its running children. On a desktop card that needs input Stop moves to the menu and the details,
   leaving the footer to the request: tool, plan and mode requests can be allowed or denied on the
   card; a structured question request shows its prompt text in the card summary and opens the tab to
   answer.
@@ -865,6 +871,15 @@ until you choose **Manage in Paseo**. Older clients keep the built-in recorder. 
   card it sits between Mark as read and Open. An archived task has
   **Unarchive** where Open was, because Paseo cannot keep an archived agent's tab open for a plugin;
   Open returns once the task is back. If archiving the workspace removed its worktree and Paseo can recover the workspace, Unarchive has Paseo rebuild it first, as Paseo's own Restore does.
+- **Archive workspace** is a separate choice after you archive the last visible agent.
+  On supported local hosts, the board checks for remaining agents and archive warnings
+  regardless of board filters. If both checks pass, it asks for confirmation using only
+  the workspace ID. Canceling leaves the task archived. The board leaves remote and
+  unsupported workspaces alone.
+  It repeats the checks after confirmation, but the check and archive are not atomic.
+  Paseo may stop and archive hidden helpers or agents that arrive in the meantime.
+  Terminals close, and Paseo may delete the worktree and files. If a check fails or
+  Paseo reports a warning, check the workspace and warnings in Paseo.
 - On desktop and web a right-click opens the card's menu: open the tab, rename it, update its title
   automatically, open the parent's tab or show the parent's card; copy its session ID, title,
   workspace or project; filter the board by its agent, project or workspace; Stop, Mark as read,
@@ -902,8 +917,8 @@ cannot be confirmed, check the board and workspace before starting another task.
   double-tap an empty lane to collapse it.
 - The bar ends with the done window (24h, 7d, ∞), switches for subtasks, the archived lane and
   groups with no tasks, the sort and the lane width; a pointer resting on a control shows
-  what it does. With subtasks hidden, a subtask folds into its parent's card, but running, waiting
-  and failed ones keep their own card unless the parent's card is in the same lane. Sort by
+  what it does. With subtasks hidden, subtasks that are running, waiting, failed or need input
+  keep their own cards unless a parent lists them in the same lane. Sort by
   workspace, project, branch, folder, title, created, updated, context or duration; the sort covers
   the cards already loaded.
 - Keys on desktop and web: J/K or ↑/↓ within a lane, H/L or ←/→ across lanes, Enter opens the
@@ -919,11 +934,11 @@ cannot be confirmed, check the board and workspace before starting another task.
 
 ### Card details
 
-On desktop, web and tablets, click or tap a card to open its latest conversation
-and Paseo composer on the board. This can mark the task as read. Select **← Messages**
-for the summary. Turn off **Open chat on card click** in Tasks settings to start
-with the summary on this device. Phones, archived or offline tasks and provider
-subagents start with the summary. Space, H/J/K/L and arrow previews never open chat.
+At any board width, including on phones, clicking or tapping a card opens its latest
+conversation and Paseo composer by default. This can mark the task as read. Select
+**← Messages** for the summary. Turn off **Open chat on card click** in Tasks settings
+to start with the summary on this device. Archived or offline tasks and provider
+subagents always start with the summary. Space, H/J/K/L and arrow previews never open chat.
 
 With no card chosen, the sidebar shows the lanes'
 counts after the filters, with the filters summed up beside the total, and groups the board by
@@ -1052,6 +1067,18 @@ sets the call's initial state.
 
 ### Tasks board settings
 
+Under **Linear issues**, set **Workspace slug** to the part after `linear.app/` and
+optionally restrict **Team keys** (for example `ENG, WEB`). Save on each host. These
+settings are separate from Linear Link. They apply only to that host's own cards.
+On a combined board, remote cards need their own explicit issue links. Tasks accepts
+`https://linear.app/<slug>/issue/<KEY>-<number>[/title]` strings or objects with a `url`
+in the workspace's `metadata.issues` array. Among eligible links, Tasks prefers a branch
+match (case-insensitive), then an uppercase PR title match, then the first eligible link.
+It skips keys outside the team filter, keys linked to multiple workspaces and links that
+conflict with the configured slug. If all links are excluded, Tasks never guesses a URL.
+Only without valid metadata links can the local slug turn a branch or PR key into a link,
+in that order. Tasks strips titles, queries and fragments and makes no Linear API calls.
+
 The **Tasks board** tab draws sample agents in every lane and redraws them as each option changes;
 on a wide page a **Desktop / Mobile** switch draws the board as a phone would. The record is
 `tasks` in `shared/tasks-settings.ts`, except for options marked as device-only.
@@ -1086,13 +1113,16 @@ agent API is required.
 | Cards | Labels shown | 2 | 1, 2, 3 or all before the rest fold into +N. |
 | Cards | Title lines | 2 | 1–4 lines or all of a card's title. Saved on this device only. |
 | Cards | Use minimal cards on phones | Off | On, phones draw the Minimal card whatever the density. |
+| Linear issues | Workspace slug | Blank | This host only. Enter the slug, not a URL. Use letters, digits and hyphens, starting with a letter or digit. |
+| Linear issues | Team keys | Blank | Comma- or space-separated keys, up to 10 ASCII letters or digits each, starting with a letter. Blank allows all teams. |
 | Sidebar | Sidebar style | Overview | Supported clients show lane counts and keep loading task history while the board is closed. Switch to Classic for a single row. Saved on this device only. |
-| Sidebar | Sidebar entry count | Waiting · Running · Review | In Classic, show all three counts, Waiting only or none. Hidden by default on native phones. Saved on this device only. |
+| Sidebar | Sidebar entry count | Needs input · Running · Waiting · Review | In Classic, show all four counts, Needs input only or none. Hidden by default on native phones. Saved on this device only. |
 | Board | Done lane window | Last 7 days | Last 24 hours, last 7 days or all, for Done and Archived. The board's own window control changes only that board. |
+| Board | Open chat on card click | On | Click or tap a card to [open chat first](#card-details), including on phones. Saved on this device only. |
 | Board | Lane width | Default | Narrow (260–280pt), Default (300–340pt) or Wide (340–400pt) on desktop, web and tablets, the same choice as the board's lane width menu; a board too narrow for them scrolls the lanes sideways. Phones show one lane at a time and hide this option. Saved on this device only. |
-| Board | Show subtasks | On | Off, subtasks fold into their parent's card; running, waiting and failed ones keep their own card unless the parent's card is in the same lane. Saved on this device only. |
+| Board | Show subtasks | On | Off, subtasks that are running, waiting, failed or need input keep their cards unless a parent lists them in the same lane. Saved on this device only. |
 | Board | Show all | On | The filters and the sidebar list every agent, label, project and workspace in Paseo, with 0 where the board has none, including Done and Archived. Also a switch on the toolbar. Saved on this device only. |
-| Reset | Restore the Tasks defaults | — | Puts the card, board and sidebar options back; the board switch and automatic titles stay. Asks for confirmation. |
+| Reset | Restore the Tasks defaults | — | Restores card, board and sidebar options after confirmation. Keeps the board switch, automatic titles and Linear settings. |
 
 The Cards and Board groups each have their own reset (the Cards one also restores title lines and
 minimal phone cards), and so do Automatic titles and Translation.

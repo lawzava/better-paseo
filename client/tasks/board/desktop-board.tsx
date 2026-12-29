@@ -28,7 +28,7 @@ import { BoardNavigationHandlers, hostOwnsNavigation, isBoardMoveKey, useBoardNa
 import { menuChrome } from "../../ui/menu/menu-model";
 import { DetailsSidebar } from "./details-sidebar";
 import { selectedCard, selectionReady, useSelectionGone } from "./selected-card";
-import { chatTarget, useDetailChat } from "../cards/detail-chat";
+import { chatRequest, isChatControl, useDetailChat } from "../cards/detail-chat";
 import { QuickTask } from "./quick-task";
 import { SidebarFileBleed } from "../../details/file-preview";
 import { BoardTips, tipProps } from "../cards/card-hints";
@@ -88,6 +88,12 @@ const SKELETON_PAD = Platform.OS === "web" ? { paddingLeft: 8, paddingRight: 4 +
 /** True while the keyboard types into a text field. */
 function isTyping(active: HTMLElement | null): boolean {
   return !!active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable);
+}
+
+/** Escape still blurs the composer, but an input can also be a checkbox or radio. */
+function isChatEditor(active: HTMLElement | null): boolean {
+  if (active?.tagName !== "INPUT") return isTyping(active);
+  return ["text", "search", "email", "tel", "url", "password"].includes((active as HTMLInputElement).type || "text");
 }
 
 /** The band an overlay scrollbar (macOS's, the board row's thin one) covers at a scroller's edge. */
@@ -150,7 +156,7 @@ function onScrollbar(target: unknown, pageX: number, pageY: number): boolean {
  */
 const CARD_MENU_KEYS = new Set(["r", "t", "o", "b", "i", "c", "w", "p", "f", "s", "u", "n", "a"]);
 
-/** The desktop board (prototype 01): the bars, then four lanes (five with archived) that scroll sideways when they do not fit, and the details sidebar. */
+/** The desktop board (prototype 01): the bars, then five lanes (six with archived) that scroll sideways when they do not fit, and the details sidebar. */
 export function DesktopBoard(props: {
   screen: PluginScreenProps;
   board: BoardController;
@@ -495,9 +501,8 @@ export function DesktopBoard(props: {
       if (!preview) setFocus(null);
       const subParent = card.subagent ? card.parent?.id ?? "" : null;
       const now = latest.current;
-      const hostId = !preview && now.live.settings.board.chatFirst !== false ? chatTarget(card, now.live.hostId) : undefined;
       dispatch({ type: "click", id: card.id, host: hostKeyOf(card), parent, subagentParentId: subParent,
-        chatRequest: hostId ? { hostId } : undefined });
+        chatRequest: chatRequest(now.live, card, preview) });
       if (!now.open) setShown("card");
       if (!now.narrow && now.preferred) return;
       if (sheetModeRef.current) {
@@ -553,7 +558,7 @@ export function DesktopBoard(props: {
     const active = document.activeElement as HTMLElement | null;
     if (root?.querySelector?.('[data-testid="task-card-menu"]')) return;
     if (active && active !== document.body && root && !root.contains(active)) return;
-    if (isTyping(active)) return;
+    if (isTyping(active) || isChatControl(active)) return;
     const now = onScreen.current;
     const domCard = focusedTaskCard(root);
     // The card in focus, on its host and subagent scope: once another task holds its id, the keys act on nothing.
@@ -736,8 +741,9 @@ export function DesktopBoard(props: {
       const root = rootRef.current as unknown as HTMLElement | null;
       if (root?.querySelector?.('[data-testid="task-card-menu"]')) return;
       const active = document.activeElement as HTMLElement | null;
-      const inBoard = !!active && !!root && root.contains(active);
       const disarmed = latest.current.board.stop.cancelAll();
+      if (isChatControl(active) && !isChatEditor(active)) return;
+      const inBoard = !!active && !!root && root.contains(active);
       if (inBoard && latest.current.searchExpanded) {
         setSearchOpen(false);
         event.preventDefault();

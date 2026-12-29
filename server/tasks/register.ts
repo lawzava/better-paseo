@@ -22,7 +22,8 @@ import { searchConversationPage } from "./conversation-search";
 import { createErrorDismissals } from "./error-dismissals";
 import { createHostAppearances } from "./host-appearances";
 import { hostAppearancesRpc, publishHostAppearancesRpc } from "../../shared/host-appearance-rpc";
-import { tasksDismissErrorRpc, tasksErrorDismissalsRpc } from "../../shared/tasks-rpc";
+import { tasksDismissErrorRpc, tasksErrorDismissalsRpc, tasksInspectWorkspaceArchiveRpc } from "../../shared/tasks-rpc";
+import { inspectWorkspaceArchive } from "./inspect-workspace-archive";
 
 const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const STOP_TIMEOUT_MS = 10_000;
@@ -744,6 +745,7 @@ export function registerTasksServer(
     };
   });
   server.handle(tasksLabelsRpc, async () => ({ labels: await readLabels(host) }));
+  server.handle(tasksInspectWorkspaceArchiveRpc, (input) => inspectWorkspaceArchive(host, input));
   server.handle(tasksRenameRpc, async ({ agentId, title }, { paseo: embedded }) => {
     const paseo = await workspaceApi(embedded);
     const issue = await taskUpdateIssue(await paseo.agents.ref(agentId).refresh(), paseo);

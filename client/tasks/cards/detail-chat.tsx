@@ -12,6 +12,7 @@ import { SafeInset } from "../../ui/safe-inset";
 import { androidContentBottomPad, useSafeInsets } from "../../details/shell/safe-area";
 import { HOST_FONT as F, TaskText as Text } from "../typography";
 import { openOnHost, searchMessageKey, type TaskCard, type TaskHost } from "../model";
+import type { BoardController } from "../board/use-board";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { BoardTips, tipProps } from "./card-hints";
 import type { TaskTokens } from "./tokens";
@@ -24,10 +25,30 @@ export function chatTarget(card: TaskCard, boardHost?: string) {
   return card.host?.id ?? boardHost;
 }
 
+export function chatRequest(board: Pick<BoardController, "hostId" | "settings">, card: TaskCard, preview = false) {
+  if (preview || board.settings.board.chatFirst === false) return;
+  const hostId = chatTarget(card, board.hostId);
+  return hostId ? { hostId } : undefined;
+}
+
+const fields = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+
+/** AgentChat owns these controls. The board's Messages and Open buttons are its siblings. */
+export function isChatControl(target: EventTarget | null) {
+  const element = target as HTMLElement | null;
+  if (!element?.closest?.('[data-testid="detail-chat"]')) return false;
+  return element.isContentEditable || !!element.closest(
+    `${fields}, button, a[href], summary, ` +
+    '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], ' +
+    '[role="slider"], [role="option"], [role="listbox"], [role="menuitem"], [role="tab"]',
+  );
+}
+
 /** Owned by the layout, not the sidebar: resizing or reopening it must not replay a press. */
 export function useDetailChat(board: { hostId: string; visible: boolean }, card: TaskCard | undefined, request?: { hostId: string }) {
   const host = card ? chatTarget(card, board.hostId) : undefined;
-  const target = host && card ? searchMessageKey(card) : null;
+  // searchMessageKey omits the local host, which can change under a same-id selection.
+  const target = host && card ? `${host}\u0000${searchMessageKey(card)}` : null;
   const [choice, select] = useState(() => ({ request, selected: request && request.hostId === host ? target : null }));
   // Reset during render, not in an effect: a keyboard preview must never mount AgentChat.
   if (choice.request !== request) select({ request, selected: request && request.hostId === host ? target : null });
@@ -125,15 +146,19 @@ export function DetailChat(props: {
     onKeyDown(event: React.KeyboardEvent<HTMLElement>) {
       if (event.key !== "Backspace" || event.defaultPrevented || event.nativeEvent.isComposing || event.repeat) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      const target = event.target as HTMLElement;
-      if (target.isContentEditable || target.closest("input, textarea, select, [role='textbox']")) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.isContentEditable || target?.closest?.(fields) || isChatControl(target)) return;
       event.preventDefault();
       event.stopPropagation();
       onBack();
     },
   } : {};
   return (
-    <Modal {...backKey} visible statusBarTranslucent animationType="slide" onRequestClose={onBack} testID="detail-chat-modal">
+    <Modal {...backKey} visible statusBarTranslucent animationType="slide" onRequestClose={() => {
+      // RN Web requests close on Escape keyup; native hardware Back still closes the chat.
+      if (Platform.OS === "web" && typeof document !== "undefined" && isChatControl(document.activeElement)) return;
+      onBack();
+    }} testID="detail-chat-modal">
       {Platform.OS === "ios" ? (
         <IosChatFrame backgroundColor={tokens.card.background}>{framed}</IosChatFrame>
       ) : (

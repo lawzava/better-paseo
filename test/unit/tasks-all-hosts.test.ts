@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PaseoApi } from "@getpaseo/client";
 import { LANE_ORDER, type LaneId, type LaneModel, type TaskCard, type TaskHost } from "../../client/tasks/model";
 import { sampleCards } from "../../client/tasks/sample-cards";
+import { linearBadge, linearConfig } from "../../client/tasks/linear";
 import { laneCompare, ownerApi, routeAgentsApi, setLastTurnLoader, useHostsTasks, useTasks, type CountScope, type SidebarCounts, type TasksHandle, type TasksOptions } from "../../client/tasks/data";
 import { setHostsApiForTests, useAllHostsBoard, useAllHostsCounts, type AllHostsBoard, type ConfiguredHost } from "../../client/tasks/board/all-hosts";
 import { resetHostBadgesForTests, setRegistryReaderForTests } from "../../client/tasks/board/host-badges";
@@ -30,7 +31,7 @@ function handle(cards: TaskCard[], patch: Partial<TasksHandle> = {}): TasksHandl
   }
   return {
     lanes,
-    counts: { needsInput: 0, running: 0, review: 0, done: 0, archived: 0 },
+    counts: { needsInput: 0, running: 0, waiting: 0, review: 0, done: 0, archived: 0 },
     byId: new Map(cards.map((card) => [card.id, card])),
     workspaces: [],
     providers: [],
@@ -147,6 +148,23 @@ describe("mergeHosts with the board's own host left out by the host filter", () 
 });
 
 describe("mergeHosts", () => {
+  it("keeps Linear destinations and team filters host-specific on 60 cards sharing a workspace ID", () => {
+    const base = sampleCards(NOW).find((card) => card.lane === "running")!;
+    const cards = (prefix: string) => Array.from({ length: 30 }, (_, index) => ({
+      ...base, id: `${prefix}-${index}`, children: [],
+      location: { ...base.location, branch: `user/${index % 2 ? "eng" : "web"}-${index + 1}` },
+    }));
+    const merged = mergeHosts([{ host: OWN, tasks: handle(cards("local")) }, { host: STUDIO, tasks: handle(cards("remote")) }]);
+    const config = linearConfig(OWN.id, { organization: "example", teamKeys: "eng" });
+    const badges = merged.lanes.running.cards.map((card) => linearBadge(card.location, card.host, config));
+    expect(badges).toHaveLength(60);
+    expect(badges.filter((badge) => badge?.url)).toHaveLength(15);
+    expect(badges.filter((badge) => badge?.url === null)).toHaveLength(30);
+    expect(badges.filter((badge) => badge === null)).toHaveLength(15);
+    const remote = merged.byId.get("remote-1")!;
+    expect(linearBadge(remote.location, remote.host, config)).toEqual({ id: "ENG-2", url: null });
+  });
+
   it("merges each lane in its own order and counts the merged lanes", () => {
     const { own, remote } = twoHosts();
     const merged = mergeHosts([{ host: OWN, tasks: handle(own) }, { host: STUDIO, tasks: handle(remote) }]);
@@ -158,6 +176,7 @@ describe("mergeHosts", () => {
     expect(merged.counts).toEqual({
       needsInput: merged.lanes.needs_input.cards.length,
       running: merged.lanes.running.cards.length,
+      waiting: merged.lanes.waiting.cards.length,
       review: merged.lanes.review.cards.length,
       done: merged.lanes.done.cards.length,
       archived: merged.lanes.archived.cards.length,
