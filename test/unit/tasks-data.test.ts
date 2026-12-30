@@ -2406,7 +2406,7 @@ describe("Tasks data store", () => {
     }
   });
 
-  it("folds active and failed subtasks only under a listed parent in the same lane", () => {
+  it("hides every attached subtask regardless of status, parent lane, filters or child list", () => {
     const samples = new Map(sampleCards().map((card) => [card.id, card]));
     const parentId = "orchestrator-parent";
     const child = (id: string, sampleId: string): TaskCard => ({
@@ -2435,20 +2435,13 @@ describe("Tasks data store", () => {
       hasMore: false,
       loading: false,
     }])) as Record<LaneId, LaneModel>;
-    const filters = {
-      query: "",
-      workspaceIds: [],
-      providers: [],
-      labels: [],
-      hideSubtasks: true,
-    };
+    const filters = { ...EMPTY_FILTERS, hideSubtasks: true };
 
-    // A row on the parent in another lane does not replace an active card.
     const hidden = filterLanes(lanes, filters);
-    expect(hidden.needs_input.cards.map((card) => card.id)).toEqual(["child-needs-input"]);
-    expect(hidden.running.cards.map((card) => card.id)).toEqual(["child-running"]);
-    expect(hidden.waiting.cards.map((card) => card.id)).toEqual(["child-waiting"]);
-    expect(hidden.review.cards.map((card) => card.id)).toEqual(["child-failed"]);
+    expect(hidden.needs_input.cards).toEqual([]);
+    expect(hidden.running.cards).toEqual([]);
+    expect(hidden.waiting.cards).toEqual([]);
+    expect(hidden.review.cards).toEqual([]);
     expect(hidden.done.cards.map((card) => card.id)).toEqual([parentId]);
     expect(hidden.done.cards[0]?.children.map((childCard) => childCard.id)).toEqual(children.map((card) => card.id));
 
@@ -2457,44 +2450,26 @@ describe("Tasks data store", () => {
       expect(visible[id].cards.map((card) => card.id)).toEqual(lanes[id].cards.map((card) => card.id));
     }
 
-    // The waiting parent folds only the child in Waiting.
+    // Filtering out the parent must not bring back even a same-lane child.
     const waiting: TaskCard = { ...parent, lane: "waiting", status: "waiting", waitingOnSubtasks: true, provider: "parent-only" };
     const waitingLanes = Object.fromEntries(LANE_ORDER.map((id) => [id, {
       ...lanes[id],
       cards: [waiting, ...children].filter((card) => card.lane === id),
     }])) as Record<LaneId, LaneModel>;
     const folded = filterLanes(waitingLanes, filters);
-    expect(folded.waiting.cards.map((card) => card.id)).toEqual([parentId]);
-    expect(folded.running.cards.map((card) => card.id)).toEqual(["child-running"]);
-    expect(folded.needs_input.cards.map((card) => card.id)).toEqual(["child-needs-input"]);
-    expect(folded.review.cards.map((card) => card.id)).toEqual(["child-failed"]);
-    // With the parent filtered out, no row can stand in for the waiting child.
+    expect(LANE_ORDER.flatMap((id) => folded[id].cards)).toEqual([waiting]);
     const filtered = filterLanes(waitingLanes, { ...filters, providers: [children[0]!.provider, children[1]!.provider] });
-    expect(filtered.running.cards.map((card) => card.id)).toEqual(["child-running"]);
-    expect(filtered.waiting.cards.map((card) => card.id)).toEqual(["child-waiting"]);
+    expect(LANE_ORDER.flatMap((id) => filtered[id].cards)).toEqual([]);
 
-    const failed: TaskCard = { ...parent, lane: "review", status: "failed" };
-    const review = filterLanes({ ...lanes, done: { ...lanes.done, cards: [] }, review: { ...lanes.review, cards: [failed, ...lanes.review.cards] } }, filters);
-    expect(review.waiting.cards.map((card) => card.id)).toEqual(["child-waiting"]);
-    expect(review.review.cards.map((card) => card.id)).toEqual([parentId]);
-
-    // The child asking for input folds into its parent, also asking for input.
-    const asking: TaskCard = { ...parent, lane: "needs_input", status: "needs_input", provider: "parent-only" };
-    const askingLanes = Object.fromEntries(LANE_ORDER.map((id) => [id, {
-      ...lanes[id],
-      cards: [asking, ...children].filter((card) => card.lane === id),
-    }])) as Record<LaneId, LaneModel>;
-    const askingFolded = filterLanes(askingLanes, filters);
-    expect(askingFolded.needs_input.cards.map((card) => card.id)).toEqual([parentId]);
-    expect(askingFolded.running.cards.map((card) => card.id)).toEqual(["child-running"]);
-    expect(askingFolded.waiting.cards.map((card) => card.id)).toEqual(["child-waiting"]);
-    expect(askingFolded.review.cards.map((card) => card.id)).toEqual(["child-failed"]);
-    // A parent whose card does not list the subtask has no row to stand in for it.
-    const unlisted = Object.fromEntries(LANE_ORDER.map((id) => [id, {
-      ...askingLanes[id],
-      cards: askingLanes[id].cards.map((card) => card.id === parentId ? { ...card, children: [] } : card),
-    }])) as Record<LaneId, LaneModel>;
-    expect(filterLanes(unlisted, filters).needs_input.cards.map((card) => card.id)).toEqual([parentId, "child-needs-input"]);
+    // Only the root stays visible, whether or not it lists the same-lane child.
+    for (const [lane, status] of [["review", "failed"], ["needs_input", "needs_input"]] as const) {
+      for (const rows of [parent.children, []]) {
+        const root = { ...parent, lane, status, children: rows };
+        const sameLane = { ...lanes, done: { ...lanes.done, cards: [] }, [lane]: { ...lanes[lane], cards: [root, ...lanes[lane].cards] } };
+        const result = filterLanes(sameLane, filters);
+        expect(LANE_ORDER.flatMap((id) => result[id].cards)).toEqual([root]);
+      }
+    }
   });
 
   it("folds archived detached children only when their archived parent is visible", () => {
@@ -2525,10 +2500,10 @@ describe("Tasks data store", () => {
     const folded = filterLanes(lanes, { query: "", workspaceIds: [], providers: [], labels: [], hideSubtasks: true });
     expect(folded.archived.cards.map((card) => card.id)).toEqual(["p", "c"]);
     expect(folded.archived.cards[0]?.children).toEqual([]);
-    // A running subtask whose parent id names another host's task keeps its own card too.
-    const running: TaskCard = { ...sample, id: "r", lane: "running", status: "running", host: studio, parent: { id: "p", title: "Studio parent", missing: false, archived: false } };
+    // Unlike detached history, a running subtask stays hidden even with its own parent missing.
+    const running: TaskCard = { ...sample, id: "r", lane: "running", status: "running", host: studio, parent: { id: "p", title: "Studio parent", missing: true, archived: false } };
     const live = Object.fromEntries(LANE_ORDER.map((id) => [id, { id, cards: id === "running" ? [{ ...parent, lane: "running" as const, status: "running" as const, children: [{ id: "r" } as never] }, running] : [], hasMore: false, loading: false }])) as Record<LaneId, LaneModel>;
-    expect(filterLanes(live, { query: "", workspaceIds: [], providers: [], labels: [], hideSubtasks: true }).running.cards.map((card) => card.id)).toEqual(["p", "r"]);
+    expect(filterLanes(live, { ...EMPTY_FILTERS, hideSubtasks: true }).running.cards.map((card) => card.id)).toEqual(["p"]);
   });
 
   it("keeps an archived detached child on its own card when its archived parent is itself folded away", () => {
@@ -7775,7 +7750,7 @@ describe("Tasks data store", () => {
       expect(card.children[0]!.timing).toMatchObject({ lastTurnMs: 6 * 60_000 + 55_000, lastTurnEndedAt: "2026-10-22T09:18:55.000Z" });
     });
 
-    it("gives each provider subagent a read-only card in its own lane, hidden with subtasks while its parent shares the lane", () => {
+    it("hides running and failed provider subagent cards even across lanes or with the parent off board", () => {
       const running: TaskCard = {
         ...doneCard(),
         lane: "running",
@@ -7815,8 +7790,14 @@ describe("Tasks data store", () => {
       const filters = { query: "", workspaceIds: [], providers: [], labels: [], hideSubtasks: true };
       const hidden = filterLanes(withCards, filters);
       expect(hidden.running.cards.map((card) => card.id)).toEqual(["early", "parent", "late"]);
-      expect(hidden.review.cards.map((card) => card.id)).toEqual(["a"]);
-      expect(filterLanes(withCards, { ...filters, hideSubtasks: false }).running.cards.map((card) => card.id)).toEqual(["early", "parent", "c", "late"]);
+      expect(hidden.review.cards).toEqual([]);
+      expect(hidden.running.cards[1]?.children).toMatchObject([{ id: "a", status: "failed" }, { id: "c", status: "running" }]);
+      const shown = filterLanes(withCards, EMPTY_FILTERS);
+      expect(shown.running.cards.map((card) => card.id)).toEqual(["early", "parent", "c", "late"]);
+      expect(shown.review.cards.map((card) => card.id)).toEqual(["a"]);
+      const offBoard = withSubagentCards(noSubagents, { extraParents: [parent] });
+      expect(offBoard.review.cards[0]).toMatchObject({ id: "a", status: "failed", parent: { missing: true } });
+      expect(filterLanes(offBoard, filters).review.cards).toEqual([]);
       // An archived parent's subagents get no card.
       const archived = { ...lanes, running: empty("running"), archived: { ...lanes.archived, cards: [{ ...parent, lane: "archived" as const }] } };
       expect(withSubagentCards(archived)).toBe(archived);

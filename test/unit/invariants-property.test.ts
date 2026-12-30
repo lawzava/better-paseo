@@ -274,8 +274,8 @@ describe("Invariant 2: Multi-host taskKey isolation across filterLanes, summariz
     const expanded = withSubagentCards(lanes);
     const filtered = filterLanes(expanded, { ...EMPTY_FILTERS, hideSubtasks: true });
 
-    // Only the local provider subagent shares its parent's lane. The remote child keeps its own card.
-    expect(filtered.running.cards.map((card) => taskKey(card))).toEqual([taskKey(parentOwn), taskKey(remoteChild)]);
+    // Hide both children, including the remote one in a different lane from its parent.
+    expect(filtered.running.cards.map((card) => taskKey(card))).toEqual([taskKey(parentOwn)]);
     expect(filtered.needs_input.cards.map((card) => taskKey(card))).toEqual([taskKey(remoteParent)]);
 
     // In the same lane, the remote parent must still fold its child despite the local subagent's identical id.

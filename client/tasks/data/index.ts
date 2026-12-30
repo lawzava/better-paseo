@@ -1005,9 +1005,8 @@ export function subagentCardsOf(parent: TaskCard): TaskCard[] {
 /**
  * The lanes with a card for each provider subagent a card lists,
  * merged into its lane in the lane's order. An archived parent's are left
- * out. `filterLanes` then treats them as any subtask: hidden subtasks keep
- * them on their parent's card while it shares their lane. Returns `lanes`
- * itself while no card has one.
+ * out. `filterLanes` hides their separate cards with other subtasks, leaving
+ * the rows on their parent intact. Returns `lanes` itself while no card has one.
  */
 export function withSubagentCards(
   lanes: Record<LaneId, LaneModel>,
@@ -6677,9 +6676,8 @@ function firstMessagesOf(lanes: Record<LaneId, LaneModel>, read: (card: TaskCard
 }
 
 /**
- * The lanes after the filter bar and search; pure. An active or failed
- * subtask keeps its card unless a parent in the same lane matches the
- * filters and lists it, even if that parent folds into its own parent.
+ * The lanes after the filter bar and search; pure. Hiding subtasks removes
+ * every attached card, even when its parent is missing or filtered out.
  */
 export function filterLanes(lanes: Record<LaneId, LaneModel>, filters: BoardFilters, firstMessages?: ReadonlyMap<string, string>, home?: string): Record<LaneId, LaneModel> {
   const query = filters.query.trim().toLowerCase();
@@ -6751,14 +6749,9 @@ export function filterLanes(lanes: Record<LaneId, LaneModel>, filters: BoardFilt
   const parentOnBoard = (card: TaskCard, parentId: string) => byHostAndId.get(parentSlotKey(card, parentId));
   // Whether the card has a place of its own, before history folds into it.
   const shown = (card: TaskCard) => {
-    if (!matches(card)) return false;
     // A detached card's former parent is history: it is a task of its own.
-    if (!filters.hideSubtasks || card.parent === null || card.parent.detached) return true;
-    if (!activeChild(card.status) && card.status !== "failed") return false;
-    // Check matches, not shown: a parent that folds into its own parent still counts.
-    const parent = parentOnBoard(card, card.parent.id);
-    if (!parent || !matches(parent) || !hasChild(parent, card.id)) return true;
-    return parent.lane !== card.lane;
+    if (filters.hideSubtasks && card.parent && !card.parent.detached) return false;
+    return matches(card);
   };
   // Historical links are used only for display when both cards are archived,
   // and only onto a parent card that is itself on the board: one folded into

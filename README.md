@@ -917,8 +917,8 @@ cannot be confirmed, check the board and workspace before starting another task.
   double-tap an empty lane to collapse it.
 - The bar ends with the done window (24h, 7d, ∞), switches for subtasks, the archived lane and
   groups with no tasks, the sort and the lane width; a pointer resting on a control shows
-  what it does. With subtasks hidden, subtasks that are running, waiting, failed or need input
-  keep their own cards unless a parent lists them in the same lane. Sort by
+  what it does. Turning off **Show subtasks** hides all separate subtask cards, including failed
+  subagents. The parent still lists its subtasks. Sort by
   workspace, project, branch, folder, title, created, updated, context or duration; the sort covers
   the cards already loaded.
 - Keys on desktop and web: J/K or ↑/↓ within a lane, H/L or ←/→ across lanes, Enter opens the
@@ -1120,7 +1120,7 @@ agent API is required.
 | Board | Done lane window | Last 7 days | Last 24 hours, last 7 days or all, for Done and Archived. The board's own window control changes only that board. |
 | Board | Open chat on card click | On | Click or tap a card to [open chat first](#card-details), including on phones. Saved on this device only. |
 | Board | Lane width | Default | Narrow (260–280pt), Default (300–340pt) or Wide (340–400pt) on desktop, web and tablets, the same choice as the board's lane width menu; a board too narrow for them scrolls the lanes sideways. Phones show one lane at a time and hide this option. Saved on this device only. |
-| Board | Show subtasks | On | Off, subtasks that are running, waiting, failed or need input keep their cards unless a parent lists them in the same lane. Saved on this device only. |
+| Board | Show subtasks | On | When off, all subtask cards are hidden, even if the parent is not on the board. Saved on this device only. |
 | Board | Show all | On | The filters and the sidebar list every agent, label, project and workspace in Paseo, with 0 where the board has none, including Done and Archived. Also a switch on the toolbar. Saved on this device only. |
 | Reset | Restore the Tasks defaults | — | Restores card, board and sidebar options after confirmation. Keeps the board switch, automatic titles and Linear settings. |
 
