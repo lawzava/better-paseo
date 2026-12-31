@@ -5,7 +5,7 @@ import type { Stats } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { updateCheckRpc } from "./shared/update-check";
+import { updateCheckRpc, versionAccessWatch } from "./shared/update-check";
 import { agentUpdatesRpc } from "./shared/agent-updates";
 import { createAgentUpdateCheck } from "./server/agent-updates";
 import { providerFamilyRpc } from "./shared/provider-family-rpc";
@@ -17,9 +17,12 @@ import { openSystemTerminal } from "./server/open-terminal";
 import { PREFERENCES_SETTINGS, type FileOpenApp } from "./shared/preferences-settings";
 import { homeDirectoryRpc, isHtmlPath, installedEditorsRpc, MISSING_PREFIX, revealPathRpc, type FileOpenErrorKind } from "./shared/file-rpc";
 import { embeddedFontsRpc } from "./shared/font-rpc";
+import { localePackRpc } from "./shared/locale-rpc";
+import { LOCALE_PACKS } from "./server/locale-packs";
 import { highlightRpc } from "./shared/highlight-rpc";
 import { replyAttachment } from "./server/image-attachments";
 import { readUploadImage } from "./server/upload-images";
+import { sessionHomes } from "./server/session-home";
 import { readCodexImage } from "./server/codex-image";
 import { imageRpc } from "./shared/image-rpc";
 import { fileStatRpc } from "./shared/file-stat-rpc";
@@ -162,26 +165,27 @@ async function resolveSelector(
   const whole = expandHome(trimmed);
   if (!whole) return { error: "No path" };
   if (isNetworkOrDevicePath(whole)) return { error: "Not a local path" };
-  const wholeTarget = isAbsolute(whole) ? whole : resolve(cwd, whole);
+  const baseCwd = cwd ? expandHome(cwd) : cwd;
+  const wholeTarget = isAbsolute(whole) ? whole : resolve(baseCwd, whole);
   if (await exists(wholeTarget)) return { path: wholeTarget };
   const stripped = expandHome(stripSelector(trimmed));
   if (!stripped) return { error: "No path" };
   if (isNetworkOrDevicePath(stripped)) return { error: "Not a local path" };
-  const strippedTarget = isAbsolute(stripped) ? stripped : resolve(cwd, stripped);
+  const strippedTarget = isAbsolute(stripped) ? stripped : resolve(baseCwd, stripped);
   if (strippedTarget !== wholeTarget && await exists(strippedTarget)) return { path: strippedTarget };
   if (options?.allowWorkspaceSearch && options.workspaceRoot) {
-    const first = await findInWorkspace(wholeTarget, cwd, homedir(), options.workspaceRoot);
+    const first = await findInWorkspace(wholeTarget, baseCwd, homedir(), options.workspaceRoot);
     if (first.kind === "found") return { path: first.path };
     if (first.kind === "ambiguous") return { error: "Multiple matching files in workspace", errorKind: "ambiguous" };
     if (strippedTarget !== wholeTarget) {
-      const second = await findInWorkspace(strippedTarget, cwd, homedir(), options.workspaceRoot);
+      const second = await findInWorkspace(strippedTarget, baseCwd, homedir(), options.workspaceRoot);
       if (second.kind === "found") return { path: second.path };
       if (second.kind === "ambiguous") return { error: "Multiple matching files in workspace", errorKind: "ambiguous" };
     }
   }
   if (options?.allowBeside) {
-    const beside = await findBesideCwd(wholeTarget, cwd, homedir(), options.getProjectRoots)
-      ?? (strippedTarget !== wholeTarget ? await findBesideCwd(strippedTarget, cwd, homedir(), options.getProjectRoots) : null);
+    const beside = await findBesideCwd(wholeTarget, baseCwd, homedir(), options.getProjectRoots)
+      ?? (strippedTarget !== wholeTarget ? await findBesideCwd(strippedTarget, baseCwd, homedir(), options.getProjectRoots) : null);
     if (beside) return { path: beside };
   }
   // A moved ImageView file can no longer prove that a space belonged to its name.
@@ -239,7 +243,7 @@ async function resolveMaterializedProviderImage(target: string): Promise<string 
 async function resolveInsideWorkspace(target: string, cwd: string): Promise<string | null> {
   if (!cwd) return null;
   try {
-    const [realCwd, realTarget] = await Promise.all([realpath(cwd), realpath(target)]);
+    const [realCwd, realTarget] = await Promise.all([realpath(expandHome(cwd)), realpath(target)]);
     return isWithinDir(realCwd, realTarget) ? realTarget : null;
   } catch {
     return null;
@@ -280,6 +284,8 @@ export default function contribute(hostContext: PluginServerContext) {
   const { server, stop: stopLog } = startServerLog(hostContext, preferences);
   const checkUpdate = createUpdateCheck(undefined, join(pluginDataDir(), "update-check.json"));
   const stopAutomaticUpdateCheck = startAutomaticUpdateCheck(preferences, checkUpdate);
+  // The host closes this subscription on revocation. It carries no settings.
+  server.handle(versionAccessWatch, () => {});
   server.handle(updateCheckRpc, ({ action }) => checkUpdate(action));
   server.handle(providerFamilyRpc, async ({ provider }, { paseo }) => ({ codex: await providerIsCodex(provider, paseo) }));
   const checkAgents = createAgentUpdateCheck();
@@ -289,6 +295,7 @@ export default function contribute(hostContext: PluginServerContext) {
   });
   server.handle(openTerminalRpc, () => openSystemTerminal(updateCommand()));
   // The Tasks board's settings and its stop RPCs.
+  const homes = sessionHomes(server);
   const stopTasksServer = registerTasksServer(server);
   // Timeline translation RPCs and settings.
   registerTimelineTranslation(server);
@@ -500,7 +507,7 @@ export default function contribute(hostContext: PluginServerContext) {
           bytes = await attachment.save(input.importPath, mime, MAX_IMAGE_BYTES);
         }
         const source = upload ? "upload:" : bytes ? "attachment:" : "codex:";
-        bytes ??= await readCodexImage(agent, target, mime, MAX_IMAGE_BYTES, input.imageBatch, input.imageReplyAt, owner.timeline);
+        bytes ??= await readCodexImage(agent, target, mime, MAX_IMAGE_BYTES, input.imageBatch, input.imageReplyAt, owner.timeline, homes);
         if (!bytes) {
           const importPath = await attachment?.offer(mime, MAX_IMAGE_BYTES);
           return importPath ? { ...denied, importPath } : denied;
@@ -556,6 +563,22 @@ export default function contribute(hostContext: PluginServerContext) {
 
   // The embedded faces, asked for only by a web reader who picks Inter.
   server.handle(embeddedFontsRpc, async () => ({ faces: [...EMBEDDED_FONTS] }));
+
+  // Compiled JSON locale packs for non-builtin languages (fetched on demand).
+  server.handle(localePackRpc, async ({ locale, expectedVersion, expectedHash }) => {
+    const pack = LOCALE_PACKS[locale];
+    if (!pack) {
+      return { ok: false as const, error: "unsupported_locale" as const, message: `Locale "${locale}" is not bundled on this server.` };
+    }
+    if (pack.version !== expectedVersion || pack.hash !== expectedHash) {
+      return {
+        ok: false as const,
+        error: "version_mismatch" as const,
+        message: `Locale "${locale}" version/hash mismatch (server ${pack.version}:${pack.hash.slice(0, 8)}).`,
+      };
+    }
+    return { ok: true as const, locale: pack.locale, version: pack.version, hash: pack.hash, messages: pack.messages };
+  });
 
   // Brand marks by id, asked for by the rows that draw them.
   server.handle(markBitmapsRpc, async ({ ids }) => {

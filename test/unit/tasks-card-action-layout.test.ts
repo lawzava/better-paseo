@@ -18,12 +18,14 @@ vi.hoisted(() => {
 
 vi.mock("react-native", async () => import("./helpers/rn-mock"));
 // The details' Info tab reveals folders over RPC; the request block never calls it.
-vi.mock("@getpaseo/plugin/client", async (original) => ({ ...await original<object>(), useWorkspaceLayout: undefined, useRpc: () => async () => ({ revealed: null, error: null }) }));
+vi.mock("@getpaseo/plugin/client", async (original) => ({ ...await original<object>(), ...await import("./helpers/sample-layout"), useRpc: () => async () => ({ revealed: null, error: null }) }));
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   const react = await import("react");
   const rn = await import("./helpers/rn-mock");
+  const ProviderSubagentChat = () => null;
   return {
     AgentChat: () => null,
+    ProviderSubagentChat,
     Icon: (props: Record<string, unknown>) => react.createElement("Icon", props),
     Modal: Object.assign(
       (props: Record<string, unknown> & { children?: React.ReactNode }) => props.open ? react.createElement("Modal", props, props.children) : null,
@@ -57,13 +59,17 @@ import { TasksTypographyScale } from "../../client/tasks/typography";
 import { cardStrings } from "../../client/tasks/cards/strings";
 import { estimateTextWidth, hostChildren, measureHostTree, settleHostLayout, wrapLines, type Frame } from "./helpers/yoga-host-layout";
 import { resetActionWidths } from "../../client/tasks/cards/action-row";
-import { DetailChat } from "../../client/tasks/cards/detail-chat";
+import * as hostUi from "@getpaseo/plugin/client/ui";
+import { AgentChat } from "@getpaseo/plugin/client/ui";
+import { setBoardAccess } from "../../client/tasks/board/access";
+import { chatRequest, chatTarget, DetailChat } from "../../client/tasks/cards/detail-chat";
+import { DEFAULT_TASKS_SETTINGS } from "../../shared/tasks-settings";
 import { DetailActionBar, TaskDetailCards } from "../../client/tasks/cards/detail-cards";
 import { SidebarOverview } from "../../client/tasks/board/sidebar-overview";
 import { BOARD_STRINGS } from "../../client/tasks/board/strings";
 
 describe("sidebar overview", () => {
-  it.each(["zh", "en"] as const)("hides the labels in each row together when narrow or enlarged and restores them on resize (%s)", async (language) => {
+  it.each(["zh", "en", "ja", "ko"] as const)("hides the labels in each row together when narrow or enlarged and restores them on resize (%s)", async (language) => {
     const onOpen = vi.fn();
     const counts = { needs_input: 0, running: 3, waiting: 52, review: 1, done: 12, archived: 68 };
     await act(async () => {
@@ -190,6 +196,21 @@ function sample(id: string): TaskCard {
 
 type Language = "zh" | "en";
 
+it.each([true, false])("disables the embedded composer on a read-only board (phone %s)", async (phone) => {
+  setBoardAccess("read");
+  try {
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(DetailChat, {
+        theme: THEME, tokens: taskTokens(THEME), card: sample("sample-running"), hostId: "host-1",
+        phone, zh: false, onBack() {},
+      }));
+    });
+    expect(renderer!.root.findByType(AgentChat).props.composer).toBe(false);
+  } finally {
+    setBoardAccess("owner");
+  }
+});
+
 it.each(["zh", "en"] as const)("keeps the conversation label left of its icon at narrow widths (%s)", async (language) => {
   await act(async () => {
     renderer = TestRenderer.create(React.createElement(DetailChat, {
@@ -217,6 +238,89 @@ it.each(["zh", "en"] as const)("keeps the conversation label left of its icon at
       expect(frames.get(hostChildren(header)[1]!)!.width).toBeGreaterThan(0);
     }
   }
+});
+
+describe("provider subagent full conversation", () => {
+  const subagentCard = (): TaskCard => ({
+    ...sample("sample-done"),
+    id: "sub-1",
+    subagent: { subtitle: "general-purpose", type: "general-purpose" },
+    parent: { id: "parent-1", title: "Parent task", archived: false, missing: false },
+  });
+
+  it("enables chatTarget for provider subagents only when the host exposes ProviderSubagentChat", () => {
+    const card = subagentCard();
+    expect(chatTarget(card, "host-1")).toBe("host-1");
+    expect(chatRequest({ hostId: "host-1", settings: DEFAULT_TASKS_SETTINGS }, card)).toBeUndefined();
+    expect(chatTarget({ ...card, parent: null }, "host-1")).toBeUndefined();
+    expect(chatTarget({ ...card, archived: "agent" }, "host-1")).toBeUndefined();
+
+    const ui = hostUi as unknown as { ProviderSubagentChat?: unknown };
+    const original = ui.ProviderSubagentChat;
+    ui.ProviderSubagentChat = undefined;
+    try {
+      expect(chatTarget(card, "host-1")).toBeUndefined();
+    } finally {
+      ui.ProviderSubagentChat = original;
+    }
+  });
+
+  it.each(["zh", "en"] as const)("renders ProviderSubagentChat and opens the parent tab (%s)", async (language) => {
+    const onOpen = vi.fn();
+    const onBack = vi.fn();
+    const card = subagentCard();
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(DetailChat, {
+        theme: THEME, tokens: taskTokens(THEME), card, hostId: "host-1",
+        phone: false, zh: language === "zh", onBack, onOpen,
+      }));
+    });
+    const SubagentChat = (hostUi as unknown as { ProviderSubagentChat: React.ComponentType<Record<string, unknown>> }).ProviderSubagentChat;
+    expect(renderer!.root.findAllByType(AgentChat)).toHaveLength(0);
+    expect(renderer!.root.findByType(SubagentChat).props).toMatchObject({
+      hostId: "host-1",
+      parentAgentId: "parent-1",
+      subagentId: "sub-1",
+      testID: "detail-chat",
+    });
+    const openFill = renderer!.root.find((node) => typeof node.type === "string" && node.props.testID === "detail-chat-open-tab-fill");
+    expect(hostChildren(openFill)[0]!.children).toEqual([language === "zh" ? "打开父任务" : "Open parent"]);
+    const openBtn = renderer!.root.find((node) => typeof node.type === "string" && node.props.testID === "detail-chat-open-tab");
+    openBtn.props.onPress();
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith("parent-1");
+  });
+
+  it.each(["zh", "en"] as const)("fits provider subagent action bar with full conversation and open parent (%s)", async (language) => {
+    const card = subagentCard();
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(DetailActionBar, {
+        card,
+        theme: THEME,
+        language,
+        sidebar: true,
+        strings: BOARD_STRINGS[language].sidebar,
+        chat: { host: "host-1", preview: false, setPreview() {} },
+        onOpen() {},
+        markUnread: { pending: () => false, press() {} },
+        archive: { pending: () => false, press() {} },
+      }));
+    });
+    const bar = () => renderer!.root.find((node) => typeof node.type === "string" && node.props.testID === "detail-action-bar");
+    for (const width of [360, 420, 480]) {
+      for (const textScale of [1, 1.3]) {
+        const frames = await settleHostLayout(bar, { width, textScale });
+        const chatBtn = renderer!.root.find((node) => typeof node.type === "string" && node.props.testID === "detail-chat-open");
+        const openParentBtn = renderer!.root.find((node) => typeof node.type === "string" && node.props.testID === "detail-bar-open-parent");
+        const chatFrame = frames.get(chatBtn)!;
+        const parentFrame = frames.get(openParentBtn)!;
+        expect(chatFrame.width).toBeGreaterThan(0);
+        expect(parentFrame.width).toBeGreaterThan(0);
+        expect(chatFrame.left + chatFrame.width).toBeLessThanOrEqual(parentFrame.left + 1);
+        expect(parentFrame.left + parentFrame.width).toBeLessThanOrEqual(width + 1);
+      }
+    }
+  });
 });
 
 function phoneCard(card: TaskCard, language: Language, overrides: Partial<TaskCardViewProps> = {}): React.ReactElement {

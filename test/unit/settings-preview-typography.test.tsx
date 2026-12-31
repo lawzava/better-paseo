@@ -10,8 +10,10 @@ vi.mock("@getpaseo/plugin/client", async (original) => {
   const paseo = {};
   return {
     ...await original<object>(),
+    useTranslation: () => ({ locale: "en" }),
     usePaseo: () => paseo,
     useRpc: () => rpc,
+    useSubscription: () => ({ status: "live" }),
     useSettings: () => ({ status: "loading", saving: false, saveError: null, save: async () => true, reset: async () => true }),
   };
 });
@@ -57,7 +59,10 @@ function expectSettingsSizes(base: number) {
   expect(textStyle(t.languageTips[0]!.text).fontSize).toBe(base - 1);
   expect(textStyle(t.sectionGeneral).fontSize).toBe(base - 1);
   expect(textStyle(t.previewHide).fontSize).toBe(base - 1);
-  expect(textStyle(t.languageEnglish).fontSize).toBe(base - 1);
+  expect(textStyle(t.system).fontSize).toBe(base - 1);
+  const languageTrigger = renderer!.root.find((node) => node.props.testID === "language-picker-trigger");
+  const triggerText = languageTrigger.find((node) => (node.type as unknown) === "Text" && node.props.children === t.languageSystem);
+  expect(StyleSheet.flatten(triggerText.props.style).fontSize).toBe(base);
 }
 
 afterEach(() => {
@@ -165,6 +170,12 @@ describe("settings preview host typography", () => {
     const content = () => renderer!.root.findByType(SettingsPreview).props.tokens.typography.content;
     expect(content()).toEqual({ size: 12, lineHeight: 18 });
     expectSettingsSizes(14);
+
+    const trigger = renderer!.root.findByProps({ testID: "language-picker-trigger" });
+    expect(trigger.findByProps({ name: "ChevronDown" }).props.size).toBe(14);
+    act(() => trigger.props.onPress());
+    expect(trigger.findByProps({ name: "ChevronUp" }).props.size).toBe(14);
+    act(() => trigger.props.onPress());
 
     contentFontSize = 15;
     now.mockReturnValue(1000 + RECHECK_MS);

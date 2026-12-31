@@ -1,24 +1,26 @@
+import { canWriteBoard, ownsBoard } from "../board/access";
 import { performanceLog } from "../../debug/metrics";
-import { HostProviderIcon } from "../../components/host-icons";
 import { useHomeDirectory } from "../../state/home-directory";
 import React, { memo, useMemo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle, type ViewProps, type ViewStyle } from "react-native";
+import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle, type ViewProps, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { linearBadge } from "../linear";
 import { LinearContext } from "./linear-provider";
-import { TaskText as Text, HOST_LINE, HOST_FONT as F, laneTitle, TASK_MONO, useTasksFontScale, taskControlHeight } from "../typography";
+import { TaskText as Text, HOST_LINE, HOST_FONT as F, laneTitle, TASK_MONO, useSystemFontScale, useTasksFontScale, taskControlHeight } from "../typography";
 import { densityOf, labelLimitCount, type CardSettings } from "../../../shared/tasks-settings";
 import { useHover } from "../../ui/use-hover";
 import { hoverFill } from "../hover-fill";
 import { liftedButtonOutline, liftStyle, scaleStyle, surfaceLift, type SurfaceLift } from "./surface-lift";
 import { useCopy } from "../../ui/use-copy";
 import { toolbarLabel } from "../../i18n/toolbar-strings";
+import { remotePlural, remoteText } from "../../i18n/overlay";
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { duration, PREVIEW_REVEAL } from "../../ui/tokens/motion";
 import { CARD_RADIUS } from "../../ui/tokens/card";
 import type { PermissionButton, StopPhase } from "../actions";
+import { cardActions } from "../actions/card-actions";
 import { activeStopChildren } from "../actions/stop-targets";
 import { useTasksLanguage, type TasksLanguage } from "../i18n";
 import { archivable, archiveOnHost, hostKeyOf, opensInPaseo, openOnHost, pressOnHost, revealOnHost, taskKey, openParent, parentOpensInPaseo, remoteCard, remoteUnarchiveBlocked, turnRunning, type StatusKind, type TaskCard, type TaskChild, type TaskHost } from "../model";
@@ -84,7 +86,6 @@ export interface CardCallbacks {
    * `via`: the host of the card it was pressed on (the agent, or its parent, runs there); none for the board's own.
    */
   onOpen?(agentId: string, via?: TaskHost): void;
-  onFocusHost?(card: TaskCard): void;
   /**
    * Scroll the board to a card and highlight it (child → parent link).
    * `parentId`: a provider subagent's parent, whose tab opens instead while
@@ -98,9 +99,12 @@ export interface CardCallbacks {
    * menu's Stop, which asks in a dialog instead of arming the button.
    */
   onStop?(card: TaskCard, options?: { withChildren?: boolean; dialog?: boolean }): void;
+  onRemoteStop?: CardCallbacks["onStop"];
   onCancelStop?(agentId: string): void;
   /** Mark read, if the card is readable and the server reaches the daemon. */
   onRead?(card: TaskCard): void;
+  onRemoteRead?(card: TaskCard): void;
+  onRemoteUnread?(card: TaskCard): void;
   /** Mark unread, for a done card: it moves to review. */
   onUnread?(card: TaskCard): void;
   /** Archive a local provider subagent card (plugin-side mark). */
@@ -425,7 +429,7 @@ export function cardLayout(card: TaskCard, fields: CardSettings, compact: boolea
   const projectAvatar = project && fields.projectIcon;
   return {
     modelPill: compact || fields.provider || fields.model,
-    brand: (card.providerMark !== null || !!HostProviderIcon) && (compact || fields.provider),
+    brand: compact || fields.provider,
     model: !!card.modelLabel && (compact || fields.model),
     thinking: !!card.thinkingLabel && (compact || fields.thinking),
     project,
@@ -644,15 +648,26 @@ function CardListSection({ style, rowHeight, rightBleed, count, background, test
   children: ReactNode;
 }) {
   const maxHeight = rowHeight ? rowHeight * VISIBLE_ROWS : 0;
-  const [metrics, setMetrics] = useState({ offset: 0, viewport: 0, content: 0 });
+  const metrics = useRef({ offset: 0, viewport: 0, content: 0 });
+  const [, redraw] = React.useReducer((revision: number) => revision + 1, 0);
   useEffect(() => {
-    if (!rowHeight) setMetrics((current) => current.offset === 0 && current.viewport === 0 && current.content === 0 ? current : { offset: 0, viewport: 0, content: 0 });
+    if (!rowHeight) metrics.current = { offset: 0, viewport: 0, content: 0 };
   }, [rowHeight]);
-  const viewport = metrics.viewport > 0 ? metrics.viewport : maxHeight;
-  const content = metrics.content > 0 ? metrics.content : (rowHeight ? count * rowHeight : 0);
-  const offset = Math.max(0, Math.min(metrics.offset, Math.max(0, content - viewport)));
-  const obscuredTop = rowHeight !== undefined && offset > SCROLL_EDGE_EPS;
-  const obscuredBottom = rowHeight !== undefined && content - (offset + viewport) > SCROLL_EDGE_EPS;
+  const fades = ({ offset, viewport, content }: typeof metrics.current) => {
+    const range = (content || count * (rowHeight ?? 0)) - (viewport || maxHeight);
+    return {
+      obscuredTop: Math.min(offset, range) > SCROLL_EDGE_EPS,
+      obscuredBottom: range - Math.max(0, offset) > SCROLL_EDGE_EPS,
+    };
+  };
+  // Scrolling changes only the two fades. Keep the latest offset for resizes.
+  const update = (offset: number, viewport: number, content: number) => {
+    const before = fades(metrics.current);
+    metrics.current = { offset, viewport, content };
+    const after = fades(metrics.current);
+    if (before.obscuredTop !== after.obscuredTop || before.obscuredBottom !== after.obscuredBottom) redraw();
+  };
+  const { obscuredTop, obscuredBottom } = fades(metrics.current);
   return (
     <View style={style} testID={testID}>
       {rowHeight ? (
@@ -663,22 +678,14 @@ function CardListSection({ style, rowHeight, rightBleed, count, background, test
             scrollEventThrottle={16}
             {...detailScrollProps("inset")}
             onLayout={(event) => {
-              const height = event.nativeEvent.layout.height;
-              setMetrics((current) => current.viewport === height ? current : { ...current, viewport: height });
+              update(metrics.current.offset, event.nativeEvent.layout.height, metrics.current.content);
             }}
-            onContentSizeChange={(_width, height) => {
-              setMetrics((current) => current.content === height ? current : { ...current, content: height });
-            }}
-            onScroll={(event) => {
-              const y = event.nativeEvent.contentOffset.y;
-              const layoutH = event.nativeEvent.layoutMeasurement?.height;
-              const contentH = event.nativeEvent.contentSize?.height;
-              setMetrics((current) => {
-                const nextViewport = typeof layoutH === "number" && layoutH > 0 ? layoutH : current.viewport;
-                const nextContent = typeof contentH === "number" && contentH > 0 ? contentH : current.content;
-                if (current.offset === y && current.viewport === nextViewport && current.content === nextContent) return current;
-                return { offset: y, viewport: nextViewport, content: nextContent };
-              });
+            onContentSizeChange={(_width, height) => update(metrics.current.offset, metrics.current.viewport, height)}
+            onScroll={({ nativeEvent }) => {
+              const viewport = nativeEvent.layoutMeasurement?.height;
+              const content = nativeEvent.contentSize?.height;
+              update(nativeEvent.contentOffset.y, viewport > 0 ? viewport : metrics.current.viewport,
+                content > 0 ? content : metrics.current.content);
             }}
             style={{ flexGrow: 0, marginLeft: -6, marginRight: -rightBleed, maxHeight }}
             contentContainerStyle={{ paddingLeft: 6, paddingRight: rightBleed }}
@@ -706,13 +713,12 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   const opened = given.card.subagent
     ? { ...given, onStop: undefined, onArchive: undefined, onUnarchive: undefined, onPermission: undefined, titleUpdates: undefined }
     : opensInPaseo(given.card) ? given : { ...given, onOpen: undefined };
-  // Another host's task: Stop, the marks and titles go through this plugin's server, which only knows its own host.
   const props = remoteCard(given.card)
-    ? { ...opened, onStop: undefined, onCancelStop: undefined, onRead: undefined, onUnread: undefined, onSubagentArchive: undefined, onSubagentUnarchive: undefined, titleUpdates: undefined }
+    ? { ...opened, ...cardActions(given.card, opened), onSubagentArchive: undefined, onSubagentUnarchive: undefined }
     : opened;
   const { card, fields, compact, theme } = props;
   const scale = useTasksFontScale();
-  const fontScale = useWindowDimensions().fontScale;
+  const fontScale = useSystemFontScale();
   const tokens = taskTokens(theme);
   const look = tokens.card;
   const preferred = useTasksLanguage();
@@ -780,8 +786,10 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     onOverlayChange(true);
     return () => onOverlayChange(false);
   }, [overlayOpen, onOverlayChange]);
-  // The meta row's widths while a context ring shares it: the row, its text, and the archived tag.
-  const [metaFit, setMetaFit] = useState({ row: 0, text: 0, tag: 0 });
+  // The meta row's widths while a context ring shares it: kept in a ref so
+  // only flipping the clipped-fade boolean re-renders the card on mount.
+  const metaFitRef = useRef({ row: 0, text: 0, tag: 0 });
+  const [, setMetaCutState] = useState(false);
   // Right click and tablet long press keep their window point.
   // Opened for one task occurrence (`menuKey`): a host switch or provider retry under the same id closes it.
   const menuKey = (target: TaskCard) => target.subagent ? `${taskKey(target)}\u0000${target.parent?.id ?? ""}\u0000${target.timing.updatedAt}` : taskKey(target);
@@ -821,7 +829,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     wasHovered.current = hovered;
     if (hovered || menuOpen) return;
     const current = latest.current;
-    if (current.stopPhase === "confirming") current.onCancelStop?.(current.card.id);
+    if (current.stopPhase === "confirming") current.onCancelStop?.(taskKey(current.card));
   }, [hovered, menuOpen]);
 
   // A failed card stands out in danger red; the highlight and the sidebar's card still win.
@@ -873,11 +881,11 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // A question answered only inline keeps its Open on hover, as before.
   const showOpen = canOpen && (questionAnswerRow || (requestSection && !questionSection) || TOUCH || hovered || showStop || showRead);
   // An archived task has Unarchive where Open tab was: Paseo opens it only once it is back.
-  const canUnarchive = card.archived === "agent" && (card.subagent ? !!props.onSubagentUnarchive : !!props.onUnarchive);
+  const canUnarchive = canWriteBoard(card.host) && card.archived === "agent" && (card.subagent ? !!props.onSubagentUnarchive : !!props.onUnarchive);
   const unarchivePending = props.unarchivePending === true;
   const showUnarchive = canUnarchive && !compact && (TOUCH || hovered || unarchivePending);
   // A task in review or done can be archived from its card, before Open tab.
-  const canArchive = archivable(card) && (card.subagent ? !!props.onSubagentArchive : !!props.onArchive);
+  const canArchive = canWriteBoard(card.host) && archivable(card) && (card.subagent ? !!props.onSubagentArchive : !!props.onArchive);
   const archivePending = props.archivePending === true;
   const showArchive = canArchive && !compact && (TOUCH || hovered || archivePending || archiveMenuOpen);
   const showControl = showStop || showRead || showUnread || showOpen || showUnarchive || showArchive;
@@ -1031,15 +1039,22 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // an ellipsis: clipped, with the fade only once the text no longer fits.
   const metaRing = hasMeta && !ringInPill ? ringFor(m.metaLine, historyTip !== null) : null;
   const clip = metaRing !== null;
-  const fit = (key: keyof typeof metaFit) =>
+  const tagSpace = shownParentTag !== null ? metaFitRef.current.tag + ARCHIVED_TAG_GAP : 0;
+  const metaCut = clip && metaFitRef.current.row > 0 && metaFitRef.current.text + tagSpace >= metaFitRef.current.row - 0.5;
+  const metaClipRef = useRef({ clip, hasTag: shownParentTag !== null, cut: metaCut });
+  metaClipRef.current = { clip, hasTag: shownParentTag !== null, cut: metaCut };
+  const fit = (key: "row" | "text" | "tag") =>
     clip
       ? (event: LayoutChangeEvent) => {
           const width = event.nativeEvent.layout.width;
-          setMetaFit((was) => (was[key] === width ? was : { ...was, [key]: width }));
+          if (metaFitRef.current[key] === width) return;
+          metaFitRef.current[key] = width;
+          const state = metaClipRef.current;
+          const nextTagSpace = state.hasTag ? metaFitRef.current.tag + ARCHIVED_TAG_GAP : 0;
+          const nextCut = state.clip && metaFitRef.current.row > 0 && metaFitRef.current.text + nextTagSpace >= metaFitRef.current.row - 0.5;
+          if (nextCut !== state.cut) setMetaCutState(nextCut);
         }
       : undefined;
-  const tagSpace = shownParentTag !== null ? metaFit.tag + ARCHIVED_TAG_GAP : 0;
-  const metaCut = clip && metaFit.row > 0 && metaFit.text + tagSpace >= metaFit.row - 0.5;
   const clipText = clip ? CLIP_TEXT : null;
   // A pill that copies takes the touch, so it carries the card's long press too.
   const longPress = compact || TOUCH ? (event: GestureResponderEvent) => {
@@ -1394,9 +1409,13 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   }
   if (fields.plan && props.todo && props.todo.total > 0) {
     const label = props.todo.source === "plan"
-      ? language === "zh" ? `${props.todo.total} 项计划` : `${props.todo.total} plan ${props.todo.total === 1 ? "step" : "steps"}`
-      : language === "zh" ? `${props.todo.completed}/${props.todo.total} 项任务` : `${props.todo.completed}/${props.todo.total} tasks`;
-    const todoHint = `${props.todo.source === "plan" ? language === "zh" ? "来自计划 · " : "From plan · " : ""}${strings.todoHint(label, todoExpanded)}`;
+      ? language === "zh"
+        ? `${props.todo.total} 项计划`
+        : remotePlural(language, "taskCard.planSteps", props.todo.total, `${props.todo.total} plan ${props.todo.total === 1 ? "step" : "steps"}`)
+      : language === "zh"
+        ? `${props.todo.completed}/${props.todo.total} 项任务`
+        : remoteText(language, "taskCard.todoProgress", `${props.todo.completed}/${props.todo.total} tasks`, { completed: props.todo.completed, total: props.todo.total });
+    const todoHint = `${props.todo.source === "plan" ? (language === "zh" ? "来自计划 · " : remoteText(language, "taskCard.fromPlanPrefix", "From plan · ")) : ""}${strings.todoHint(label, todoExpanded)}`;
     pills.push(<PillButton key="todo" {...pill} icon="ListTodo" label={label} tabular testID="pill-todo" accessibilityLabel={label} accessibilityHint={todoHint} hitSlop={compact ? { top: 10, bottom: 10 } : undefined} hint={hint("todo", () => todoHint)} expanded={todoExpanded} onPress={() => {
       const next = !todoExpanded;
       if (!reducedMotion && props.animated !== false) prepareSubtaskToggle(next);
@@ -1676,11 +1695,11 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       </View>
       <View style={{ flex: 1 }}>
         {/* Three lines at most: the details keep the whole error. */}
-        <Text numberOfLines={3} style={text(m.blockSize, m.blockLine, failureColor)}>{formatCardError(card.error!, card.provider, language, errorNow)}</Text>
+        <Text numberOfLines={3} style={text(m.blockSize, m.blockLine, failureColor)}>{formatCardError(card.error!, card.errorProvider ?? card.provider, language, errorNow)}</Text>
         {failureAction ? <Text testID="task-card-error-action" style={[text(m.blockSize, m.blockLine, muted), { marginTop: 4 }]}>{failureAction}</Text> : null}
       </View>
       {/* Dismissals are this plugin's server's, which knows its own host's agents only. */}
-      {!card.stoppedManually && !card.subagent && !remoteCard(card) ? (
+      {ownsBoard() && !card.stoppedManually && !card.subagent && !remoteCard(card) ? (
         // The cross sits with the error text. The phone keeps a 44 target through hit slop.
         <ErrorDismissButton label={strings.dismissTaskError} size={taskControlHeight(compact ? 36 : 24, scale)} hitSlop={compact ? 4 : 8} iconSize={m.icon} color={failureColor} background={background} tokens={tokens} onPress={(event) => {
           event.stopPropagation();
@@ -1999,7 +2018,6 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
             autoTitle: props.titleUpdates ? () => props.titleUpdates?.start(card.id) : undefined,
             autoTitlePending: updatingTitle,
             open: props.onOpen && ownTab ? () => openOnHost(card.id, card, props.onOpen) : undefined,
-            focusHost: props.onFocusHost ? () => props.onFocusHost?.(card) : undefined,
             openParent: parentOpens ? () => openParent(card, props.onOpen) : undefined,
             revealParent: card.parent ? () => revealOnHost(card.parent!.id, card, props.onReveal) : undefined,
             // Stop asks in a dialog first: there is no button to arm.
@@ -2524,7 +2542,7 @@ function ReadControl(props: {
   const height = taskControlHeight(baseHeight, scale);
   const label = strings.markRead;
   const iconSize = compact ? 14 : 13;
-  const fit = useActionFit(label, `${scale}|${useWindowDimensions().fontScale}`, baseHeight, 2 * (compact ? 12 : 10) + iconSize + 4);
+  const fit = useActionFit(label, `${scale}|${useSystemFontScale()}`, baseHeight, 2 * (compact ? 12 : 10) + iconSize + 4);
   const disabled = pending || props.disabled;
   const hover = hovered && !disabled;
   const hue = buttonHue(tokens, props.unread ? "read" : "plain");
@@ -2649,7 +2667,7 @@ function StopControl(props: StopControlProps) {
   const iconSize = compact ? 14 : 13;
   const label = confirming ? (props.all ? strings.confirmStopAll : strings.confirmStop) : props.childrenOnly ? strings.stopChildren : strings.stop;
   const chevronWidth = props.parent ? (compact ? 36 : 26) : 0;
-  const fit = useActionFit(label, `${scale}|${useWindowDimensions().fontScale}`, baseHeight + chevronWidth, 2 * (compact ? (confirming ? 10 : 12) : 10) + iconSize + 4 + chevronWidth);
+  const fit = useActionFit(label, `${scale}|${useSystemFontScale()}`, baseHeight + chevronWidth, 2 * (compact ? (confirming ? 10 : 12) : 10) + iconSize + 4 + chevronWidth);
   const segment: ViewStyle = {
     ...(compact ? { minHeight: height, paddingVertical: 4 } : { height }),
     flexDirection: "row",
@@ -2886,7 +2904,7 @@ function ArchiveSplitControl(props: ArchiveSplitControlProps) {
   const iconSize = compact ? 14 : 13;
   const label = strings.details.archive;
   const chevronWidth = compact ? 36 : 26;
-  const fit = useActionFit(label, `${scale}|${useWindowDimensions().fontScale}`, baseHeight + chevronWidth, 2 * (compact ? 12 : 10) + iconSize + 4 + chevronWidth);
+  const fit = useActionFit(label, `${scale}|${useSystemFontScale()}`, baseHeight + chevronWidth, 2 * (compact ? 12 : 10) + iconSize + 4 + chevronWidth);
   const segment: ViewStyle = {
     ...(compact ? { minHeight: height, paddingVertical: 4 } : { height }),
     flexDirection: "row",

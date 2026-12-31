@@ -4,6 +4,7 @@ vi.mock("../../client/state/home-directory", () => ({ useHomeDirectory: () => "/
 import { hostChildren, measureHostTree, settleHostLayout } from "./helpers/yoga-host-layout";
 import { ProviderLogo } from "../../client/components/provider-logo";
 import type { AgentUpdate } from "../../shared/agent-updates";
+import { invalidateBoardAccess, setBoardAccess } from "../../client/tasks/board/access";
 import { resetUpdateIndicatorsForTests } from "../../client/tasks/board/update-indicator";
 import { resetAgentUpdatesForTests } from "../../client/agent-updates";
 import { deviceTasksStore } from "../../client/tasks/device-preferences";
@@ -17,10 +18,10 @@ const DEFAULT_TASKS_SETTINGS = { ...STOCK_SETTINGS, enabled: false, board: { ...
 // a hand edit makes the density custom, the preview follows the switches,
 // reset asks first, and an unusable record offers a reset.
 
-const state = vi.hoisted(() => ({ current: null as unknown, previews: [] as Array<Record<string, unknown>>, language: "en" as "en" | "zh", rpc: vi.fn(async (): Promise<unknown> => ({ state: "idle" })), copyText: vi.fn(async () => {}), agents: vi.fn(async (): Promise<unknown> => ({ state: "idle", entries: [], error: null })), openTerminal: vi.fn(async (): Promise<unknown> => ({ status: "opened" })), editors: vi.fn(async (): Promise<unknown> => ({ apps: [] })) }));
+const state = vi.hoisted(() => ({ watch: vi.fn().mockReturnValue({ status: "live" }), current: null as unknown, previews: [] as Array<Record<string, unknown>>, language: "en" as "en" | "zh", rpc: vi.fn(async (): Promise<unknown> => ({ state: "idle" })), copyText: vi.fn(async () => {}), agents: vi.fn(async (): Promise<unknown> => ({ state: "idle", entries: [], error: null })), openTerminal: vi.fn(async (): Promise<unknown> => ({ status: "opened" })), editors: vi.fn(async (): Promise<unknown> => ({ apps: [] })) }));
 vi.mock("react-native", async () => import("./helpers/rn-mock"));
 const surfacePaseo = vi.hoisted(() => ({}));
-vi.mock("@getpaseo/plugin/client", () => ({ usePaseo: () => surfacePaseo, useSettings: (definition: { id: string }) => definition.id === "title-generation" || definition.id === "timeline-translation" ? { status: "loading", saving: false, saveError: null, save: vi.fn(async () => true), reset: vi.fn(async () => true), reload: vi.fn() } : state.current, useRpc: (definition: { name: string }) => definition.name === "file.editors" ? state.editors : definition.name === "settings.agent-updates" ? state.agents : definition.name === "settings.open-terminal" ? state.openTerminal : state.rpc }));
+vi.mock("@getpaseo/plugin/client", () => ({ defineTranslations: vi.fn(), useSubscription: state.watch, useTranslation: () => ({ locale: state.language }), usePaseo: () => surfacePaseo, useSettings: (definition: { id: string }) => definition.id === "title-generation" || definition.id === "timeline-translation" ? { status: "loading", saving: false, saveError: null, save: vi.fn(async () => true), reset: vi.fn(async () => true), reload: vi.fn() } : state.current, useRpc: (definition: { name: string }) => definition.name === "file.editors" ? state.editors : definition.name === "settings.agent-updates" ? state.agents : definition.name === "settings.open-terminal" ? state.openTerminal : state.rpc }));
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   // The plugin imports all of these from `client/ui` now; where both mocks name a key, the UI one wins.
   const fromReactNative = await (async () => {
@@ -32,10 +33,14 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
     SettingsSelect: "SettingsSelect", TextInput: "TextInput",
     SidebarRow: () => { throw new Error("SidebarRow must render inside a sidebar item"); },
   }))();
-  return { ...fromReactNative, ...fromUi };
+  return { ...fromReactNative, ...fromUi, ProviderIcon: "ProviderIcon" };
 });
-vi.mock("../../client/tasks/i18n", () => ({ useTasksLanguage: () => state.language, resolveTasksLanguage: () => state.language }));
-vi.mock("../../client/tasks/chunk/load", async () => import("../../client/tasks/settings/tasks-panel"));
+vi.mock("../../client/tasks/i18n", () => ({ useTasksLanguage: () => state.language, resolveTasksLanguage: () => state.language, onTasksLanguageChange: () => () => {}, tasksI18nRevision: () => 0 }));
+vi.mock("../../client/tasks/chunk/load", async () => ({
+  ...await import("../../client/tasks/settings/tasks-panel"),
+  TasksBoardScreen: () => null, TasksSidebarEntry: () => null,
+  setChunkClient() {}, chunkNow: () => null, subscribeChunk: () => () => {}, cancelChunkLater() {}, requestChunkLater() {},
+}));
 vi.mock("../../client/state/preference-sync-slot", () => ({ usePreferenceSettings: () => ({ status: "ready", failed: false }) }));
 vi.mock("../../client/ui/tokens/host-appearance-shim", () => ({ useHostAppearance: () => null, builtinNativeRead: () => null }));
 vi.mock("../../client/i18n/host-language", async (original) => ({ ...await original<object>(), useHostLanguageVersion() {} }));
@@ -879,7 +884,7 @@ it("shows the latest release notes even when the installation is up to date", as
 
 const markdownNotes = {
   status: "available" as const, releases: [
-    { version: "1.7.0", zh: ["纯文本说明"], en: ["Plain note"], markdown: {
+    { version: "1.7.0", details: { summary: { zh: "摘要", en: "Summary" }, subtitle: { zh: "要求", en: "Requirements" }, sections: [{ title: { zh: "对话", en: "Chat" }, body: { zh: "回复", en: "Reply" }, images: [] }] }, zh: ["纯文本说明"], en: ["Plain note"], markdown: {
       zh: "- 新增翻译。\n\n### 补充致谢\n\n感谢此前的贡献：\n\n- 渲染 `ui` 代码块 ([#19](https://github.com/RoundRedDot/better-paseo/pull/19) BY [@HybridRbt](https://github.com/HybridRbt))。",
       en: "- Adds translation.\n\n### Contributor acknowledgments\n\nThanks for earlier work:\n\n- Render `ui` code blocks ([#19](https://github.com/RoundRedDot/better-paseo/pull/19) BY [@HybridRbt](https://github.com/HybridRbt))." } },
     { version: "1.6.0", zh: ["时间线", "简洁：只保留对话和结果。"], en: ["Timeline", "Simple: keeps only conversation and results."] },
@@ -903,6 +908,11 @@ it.each(["en", "zh"] as const)("renders %s release notes as Markdown grouped by 
   const zh = language === "zh";
   const latest = r.root.findByProps({ testID: "release-notes-1.7.0" });
   const older = r.root.findByProps({ testID: "release-notes-1.6.0" });
+  expect(byTestID(r, "release-details-1.6.0")).toHaveLength(0);
+  act(() => byTestID(r, "release-details-1.7.0")[0]!.props.onPress());
+  expect(textOf(r.root)).toContain(zh ? "要求" : "Requirements");
+  act(() => byTestID(r, "release-close")[0]!.props.onPress());
+  expect(byTestID(r, "release-reader")).toHaveLength(0);
   for (const text of ["1.7.0", zh ? "补充致谢" : "Contributor acknowledgments", zh ? "感谢此前的贡献：" : "Thanks for earlier work:", "#19", "@HybridRbt"]) expect(textOf(latest)).toContain(text);
   expect(textOf(latest)).not.toContain("`");
   expect(textOf(latest)).not.toContain("](");
@@ -929,6 +939,70 @@ it("hands each version's Markdown to the native renderer on phones", async () =>
   vi.unstubAllGlobals();
 });
 
+it.each(["read", "pending", "owner"] as const)("follows version access independently of the %s board role", async (role) => {
+  const sdk = await vi.importActual<typeof import("@getpaseo/plugin/client")>("@getpaseo/plugin/client");
+  const { PluginRpcProvider } = await import("@getpaseo/plugin/client/host");
+  const { contributeTasks } = await import("../../client/tasks/contribute");
+  vi.useFakeTimers();
+  makeSettings();
+  setSettingsTab("version");
+  state.watch.mockImplementation(sdk.useSubscription);
+  let manage = true;
+  let close!: () => void;
+  const subscribe = vi.fn((method: string, _input: unknown, observer: { closed(error?: Error): void }) => {
+    expect(method).toBe("settings.version-access.watch");
+    close = () => observer.closed(new Error("access_denied"));
+    return Object.assign(() => {}, { ready: manage ? Promise.resolve() : Promise.reject(new Error("access_denied")), release: async () => {} });
+  });
+  const result = { state: "done", source: "git", current: "1".repeat(40), latest: "2".repeat(40), matches: false, checkedAt: 1,
+    versions: { status: "available", current: "1.0.1", latest: "1.7.0", currentBuild: 1, latestBuild: 2 }, notes: markdownNotes };
+  state.rpc.mockReset().mockResolvedValue(result);
+  const boardRead = vi.fn(async () => { throw new Error("access_denied"); });
+  const add = () => () => {};
+  const stop = role === "pending" ? contributeTasks({
+    rpc: boardRead, addScreen: add, addAction: add, addKeybinding: add, addCommandCenterItem: add, addSidebarHeaderItem: add,
+  } as never) : undefined;
+  if (!stop) setBoardAccess(role);
+  let r!: Renderer;
+  try {
+    await act(async () => {
+      const page = React.createElement(BetterPaseoSettingsPage, { theme: theme as never, layout: { platform: "web", compact: false } as never, host: {} as never });
+      r = TestRenderer.create(React.createElement(PluginRpcProvider, { subscribe, invoke: state.rpc, children: page }));
+    });
+    expect(textOf(r.root)).toContain(SETTINGS_STRINGS.en.versionNewAvailable);
+    expect(button(r, "Copy update command")).toBeTruthy();
+    act(() => byTestID(r, "release-details-1.7.0")[0]!.props.onPress());
+    expect(byTestID(r, "release-reader")).toHaveLength(1);
+    const calls = state.rpc.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_001); });
+    if (stop) expect(boardRead).toHaveBeenCalledTimes(2);
+    expect(state.rpc).toHaveBeenCalledTimes(calls);
+    expect(byTestID(r, "release-reader")).toHaveLength(1);
+    act(() => byTestID(r, "release-close")[0]!.props.onPress());
+    let finish!: () => void;
+    state.rpc.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(result); }));
+    await act(async () => { button(r, "Check for updates").props.onPress(); });
+    manage = false;
+    await act(async () => close());
+    await act(async () => finish());
+    expect(textOf(r.root)).toContain(SETTINGS_STRINGS.en.versionFailed);
+    expect(byTestID(r, "release-details-1.7.0")).toHaveLength(0);
+    expect(r.root.findAll((node) => node.props.accessibilityLabel === "Copy update command")).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(textOf(r.root)).toContain(SETTINGS_STRINGS.en.versionFailed);
+    manage = true;
+    if (stop) await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    else await act(async () => invalidateBoardAccess());
+    expect(button(r, "Copy update command")).toBeTruthy();
+    expect(byTestID(r, "release-details-1.7.0")).toHaveLength(1);
+  } finally {
+    act(() => { r?.unmount(); stop?.(); });
+    setBoardAccess("owner");
+    state.watch.mockReset().mockReturnValue({ status: "live" });
+    vi.useRealTimers();
+  }
+});
+
 it("updates an open settings page after an automatic check finishes", async () => {
   vi.useFakeTimers();
   let r: Renderer | undefined;
@@ -940,7 +1014,8 @@ it("updates an open settings page after an automatic check finishes", async () =
     await act(async () => { r = TestRenderer.create(React.createElement(BetterPaseoSettingsPage, { theme: theme as never, layout: { platform: "web", compact: false } as never, host: {} as never })); });
     expect(byTestID(r!, "update-badge")).toHaveLength(0);
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
-    expect(byTestID(r!, "update-badge")).toHaveLength(1);
+    expect(byTestID(r!, "update-badge")).toHaveLength(0);
+    expect(textOf(r!.root)).toContain(SETTINGS_STRINGS.en.versionNewAvailable);
   } finally {
     act(() => r?.unmount());
     vi.useRealTimers();
@@ -1032,7 +1107,7 @@ it("shows the revision and an explanation when the version map is unavailable", 
 it.each([
   "git",
   "registry",
-] as const)("shows the update badge and copies the update command for %s", async (source) => {
+] as const)("omits plugin badges and copies the update command for %s", async (source) => {
   const command = "paseo plugin update better-paseo";
   makeSettings();
   setSettingsTab("display");
@@ -1041,7 +1116,7 @@ it.each([
   state.rpc.mockResolvedValue({ state: "done", source, current: "1".repeat(40), latest: "2".repeat(40), matches: false, checkedAt: 1, versions: { status: "available", current: "1.0.1", latest: "1.1.1", currentBuild: 202610311637, latestBuild: 202610311700 }, notes: { status: "missing" } });
   let r!: Renderer;
   await act(async () => { r = TestRenderer.create(React.createElement(BetterPaseoSettingsPage, { theme: theme as never, layout: { platform: "ios", compact: true } as never, host: {} as never })); });
-  expect(byTestID(r, "update-badge")).toHaveLength(1);
+  expect(byTestID(r, "update-badge")).toHaveLength(0);
   await act(async () => { radio(r, SETTINGS_STRINGS.en.tabsLabel, SETTINGS_STRINGS.en.tabVersion).props.onPress(); });
   expect(r.root.findAllByType(Section).map((section) => section.props.title)).toEqual([
     SETTINGS_STRINGS.en.versionTitle,
@@ -1089,7 +1164,7 @@ it("shows an update when the directory has a newer build of the same version", a
   state.rpc.mockResolvedValue({ state: "done", source: "git", current: "1".repeat(40), latest: "2".repeat(40), matches: false, checkedAt: 1, versions: { status: "available", current: "1.0.1", latest: "1.0.1", currentBuild: 202610311637, latestBuild: 202610311700 }, notes: { status: "missing" } });
   let r!: Renderer;
   await act(async () => { r = TestRenderer.create(React.createElement(BetterPaseoSettingsPage, { theme: theme as never, layout: { platform: "web", compact: false } as never, host: {} as never })); });
-  expect(byTestID(r, "update-badge")).toHaveLength(1);
+  expect(byTestID(r, "update-badge")).toHaveLength(0);
   expect(button(r, "Copy update command")).toBeTruthy();
   act(() => r.unmount());
 });
@@ -1189,22 +1264,22 @@ it("retains confirmed plugin and agent dots through rechecks and transport error
   let r!: Renderer;
   try {
     await act(async () => { r = TestRenderer.create(React.createElement(BetterPaseoSettingsPage, { theme: theme as never, layout: { platform: "web", compact: false }, host: { id: "retain-host", label: "Retain" } })); });
-    expect(byTestID(r, "version-item-update-dot")).toHaveLength(2);
+    expect(byTestID(r, "version-item-update-dot")).toHaveLength(1);
     act(() => byTestID(r, "agent-version-toggle-codex")[0]!.props.onPress());
     expect(textOf(r.root)).toContain(SETTINGS_STRINGS.en.agentIssues.npm_runtime_unverified);
     state.rpc.mockResolvedValue({ state: "checking" });
     state.agents.mockResolvedValue({ state: "checking", entries: [], error: null });
     await act(async () => { button(r, "Check for updates").props.onPress(); button(r, "Check agent updates").props.onPress(); });
-    expect(byTestID(r, "version-item-update-dot")).toHaveLength(2);
+    expect(byTestID(r, "version-item-update-dot")).toHaveLength(1);
     expect(byTestID(r, "update-badge")).toHaveLength(1);
     state.rpc.mockRejectedValue(new Error("PRIVATE_DIAGNOSTIC"));
     state.agents.mockRejectedValue(new Error("PRIVATE_DIAGNOSTIC"));
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-    expect(byTestID(r, "version-item-update-dot")).toHaveLength(2);
+    expect(byTestID(r, "version-item-update-dot")).toHaveLength(1);
     expect(textOf(r.root)).not.toContain("PRIVATE_DIAGNOSTIC");
     state.rpc.mockResolvedValue({ ...installed, matches: true });
     state.agents.mockResolvedValue({ state: "done", entries: [{ ...row, status: "current", updateAvailable: false }], error: null });
-    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
     expect(byTestID(r, "version-item-update-dot")).toHaveLength(0);
     expect(byTestID(r, "update-badge")).toHaveLength(0);
   } finally { act(() => r?.unmount()); vi.useRealTimers(); state.agents.mockResolvedValue({ state: "idle", entries: [], error: null }); }

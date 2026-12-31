@@ -1,5 +1,6 @@
 import { pluginRoot } from "../../components/focus-ring";
-import { selectionWithComposer } from "../../components/selection-actions";
+import { canWriteBoard } from "../board/access";
+import { selectionWithComposer, selectionWithoutComposer } from "../../components/selection-actions";
 import { surfaceProps } from "../../components/view-props";
 import React, { useContext, useMemo, useRef, useState } from "react";
 import { Modal, Platform, Pressable, StyleSheet, View, type ViewProps } from "react-native";
@@ -11,7 +12,7 @@ import { hoverFill } from "../hover-fill";
 import { SafeInset } from "../../ui/safe-inset";
 import { androidContentBottomPad, useSafeInsets } from "../../details/shell/safe-area";
 import { HOST_FONT as F, TaskText as Text } from "../typography";
-import { openOnHost, searchMessageKey, type TaskCard, type TaskHost } from "../model";
+import { openOnHost, parentOpensInPaseo, searchMessageKey, type TaskCard, type TaskHost } from "../model";
 import type { BoardController } from "../board/use-board";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { BoardTips, tipProps } from "./card-hints";
@@ -20,28 +21,59 @@ import { SidebarFileBleed, SidebarFileBleedContext, SidebarFilePanel } from "../
 
 const sidebarPreview = { dataSet: { bcdetailchat: "" } } as unknown as ViewProps;
 
+type ProviderSubagentChatProps = {
+  parentAgentId: string;
+  subagentId: string;
+  hostId?: string;
+  testID?: string;
+};
+
+type ProviderSubagentChatComponent = React.ComponentType<ProviderSubagentChatProps>;
+
+function providerSubagentChatComponent(): ProviderSubagentChatComponent | undefined {
+  try {
+    if (!("ProviderSubagentChat" in ui)) return undefined;
+    const candidate = (ui as unknown as { ProviderSubagentChat?: unknown }).ProviderSubagentChat;
+    return typeof candidate === "function" ? (candidate as ProviderSubagentChatComponent) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function chatTarget(card: TaskCard, boardHost?: string) {
-  if (!boardHost || card.archived || card.subagent || card.host?.online === false) return;
+  if (!boardHost || card.archived || card.host?.online === false) return;
+  if (card.subagent && (!card.parent?.id || !providerSubagentChatComponent())) return;
   return card.host?.id ?? boardHost;
 }
 
 export function chatRequest(board: Pick<BoardController, "hostId" | "settings">, card: TaskCard, preview = false) {
-  if (preview || board.settings.board.chatFirst === false) return;
+  if (preview || card.subagent || board.settings.board.chatFirst === false) return;
   const hostId = chatTarget(card, board.hostId);
   return hostId ? { hostId } : undefined;
 }
 
 const fields = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
 
+/** Escape blurs text editors, but an input can also be a checkbox or radio. */
+export function isChatEditor(active: HTMLElement): boolean {
+  if (active.tagName !== "INPUT") return active.tagName === "TEXTAREA" || active.isContentEditable;
+  return ["text", "search", "email", "tel", "url", "password"].includes((active as HTMLInputElement).type || "text");
+}
+
 /** AgentChat owns these controls. The board's Messages and Open buttons are its siblings. */
-export function isChatControl(target: EventTarget | null) {
-  const element = target as HTMLElement | null;
-  if (!element?.closest?.('[data-testid="detail-chat"]')) return false;
-  return element.isContentEditable || !!element.closest(
+export function isChatControl(element: HTMLElement | null): boolean {
+  const chat = element?.closest?.('[data-testid="detail-chat"]');
+  if (!element || !chat) return false;
+  const control = element.closest(
     `${fields}, button, a[href], summary, ` +
     '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], ' +
     '[role="slider"], [role="option"], [role="listbox"], [role="menuitem"], [role="tab"]',
   );
+  if (element.isContentEditable || (control && chat.contains(control))) return true;
+  // RN Web Pressables can be tabbable without a role. The timeline itself isn't a control.
+  const pressable = element.closest<HTMLElement>("[tabindex]");
+  return !!pressable && pressable.tabIndex >= 0 && pressable !== chat && chat.contains(pressable)
+    && !pressable.matches('[data-testid="agent-chat-scroll"]');
 }
 
 /** Owned by the layout, not the sidebar: resizing or reopening it must not replay a press. */
@@ -99,20 +131,33 @@ export function DetailChat(props: {
 }) {
   const pageRef = useRef<View>(null);
   const { card, tokens, zh, onBack, phone, hostId } = props;
+  const subagentChat = card.subagent ? providerSubagentChatComponent() : undefined;
+  const SubagentChat = subagentChat && card.parent?.id ? subagentChat : undefined;
   const open = () => {
     onBack();
     openOnHost(card.id, card, props.onOpen);
   };
-  const openInTab = props.onOpen ? { label: zh ? "打开对话" : "Open conversation", onPress: open } : undefined;
-  // Patched hosts also render this action inside the composer.
-  const composer = { controls: "all", openInTab } as const;
+  const canOpen = !!props.onOpen && (!card.subagent || parentOpensInPaseo(card));
+  const openInTab = canOpen
+    ? {
+        label: card.subagent ? (zh ? "打开父任务" : "Open parent") : (zh ? "打开对话" : "Open conversation"),
+        shortLabel: card.subagent ? (zh ? "打开父任务" : "Open parent") : (zh ? "打开对话" : "Open"),
+        onPress: open,
+      }
+    : undefined;
+  // Patched hosts also render this action inside the composer. Provider subagents are read-only.
+  const composer = !card.subagent && canWriteBoard(card.host) ? { controls: "all", openInTab } as const : false;
+  const selection = composer ? selectionWithComposer : selectionWithoutComposer;
   const rootProps = phone
-    ? surfaceProps(pluginRoot, selectionWithComposer)
-    : surfaceProps(pluginRoot, sidebarPreview, selectionWithComposer);
+    ? surfaceProps(pluginRoot, selection)
+    : surfaceProps(pluginRoot, sidebarPreview, selection);
   const bleed = useContext(SidebarFileBleedContext);
   // The board's own panel sits underneath this preview inside a modal, a board
   // sheet or a floating sidebar: its links open a drawer of their own on top.
   const ownDrawer = phone || !bleed || bleed.inPlace === true;
+  const panelTaskId = card.subagent && card.parent?.id
+    ? `${hostId}\u0000${card.id}\u0000sub\u0000${card.parent.id}`
+    : `${hostId}\u0000${card.id}`;
   const content = (
     <View {...rootProps} ref={pageRef} testID="detail-chat-page" style={{ flex: 1, minHeight: 0, backgroundColor: phone ? tokens.card.background : undefined }}>
       <View style={{ flexDirection: "row", alignItems: "center", zIndex: 1, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: tokens.card.border }}>
@@ -120,7 +165,7 @@ export function DetailChat(props: {
           testID="detail-chat-back" tokens={tokens} onPress={onBack} />
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: tokens.foreground, fontSize: F.base, fontWeight: "600" }}>{card.title}</Text>
         {openInTab && (
-          <ChatLink external label={zh ? openInTab.label : "Open"} tip={openInTab.label} shortcut={!phone && Platform.OS === "web" ? "O" : undefined}
+          <ChatLink external label={openInTab.shortLabel} tip={openInTab.label} shortcut={!phone && Platform.OS === "web" ? "O" : undefined}
             testID="detail-chat-open-tab" tokens={tokens} onPress={open} />
         )}
         {props.onClose && (
@@ -131,15 +176,19 @@ export function DetailChat(props: {
           </HoverControl>
         )}
       </View>
-      <NoComposerContext.Provider value={false}>
-        <ui.AgentChat hostId={hostId} agentId={card.id} testID="detail-chat" composer={composer} />
+      <NoComposerContext.Provider value={!composer}>
+        {SubagentChat && card.parent?.id ? (
+          <SubagentChat hostId={hostId} parentAgentId={card.parent.id} subagentId={card.id} testID="detail-chat" />
+        ) : (
+          <ui.AgentChat hostId={hostId} agentId={card.id} testID="detail-chat" composer={composer} />
+        )}
       </NoComposerContext.Provider>
       {/* The compact modal lives outside the board’s tip layer. */}
       {phone && Platform.OS === "web" ? <BoardTips root={pageRef} theme={props.theme} color={tokens.foreground} /> : null}
     </View>
   );
   const framed = ownDrawer
-    ? <SidebarFileBleed insets={{ left: 0, right: 0 }}><SidebarFilePanel taskId={`${hostId}\u0000${card.id}`}>{content}</SidebarFilePanel></SidebarFileBleed>
+    ? <SidebarFileBleed insets={{ left: 0, right: 0 }}><SidebarFilePanel taskId={panelTaskId}>{content}</SidebarFilePanel></SidebarFileBleed>
     : content;
   if (!phone) return framed;
   const backKey = Platform.OS === "web" ? {
@@ -153,12 +202,17 @@ export function DetailChat(props: {
       onBack();
     },
   } : {};
+  const requestClose = () => {
+    // RN Web requests close on Escape keyup; native hardware Back still closes the chat.
+    const active = Platform.OS === "web" && typeof document !== "undefined" ? document.activeElement as HTMLElement | null : null;
+    if (active && isChatControl(active)) {
+      if (isChatEditor(active)) active.blur();
+      return;
+    }
+    onBack();
+  };
   return (
-    <Modal {...backKey} visible statusBarTranslucent animationType="slide" onRequestClose={() => {
-      // RN Web requests close on Escape keyup; native hardware Back still closes the chat.
-      if (Platform.OS === "web" && typeof document !== "undefined" && isChatControl(document.activeElement)) return;
-      onBack();
-    }} testID="detail-chat-modal">
+    <Modal {...backKey} visible statusBarTranslucent animationType="slide" onRequestClose={requestClose} testID="detail-chat-modal">
       {Platform.OS === "ios" ? (
         <IosChatFrame backgroundColor={tokens.card.background}>{framed}</IosChatFrame>
       ) : (

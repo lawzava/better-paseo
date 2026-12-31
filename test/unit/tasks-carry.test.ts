@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_TASKS_SETTINGS } from "../../shared/tasks-settings";
+import { setBoardAccess } from "../../client/tasks/board/access";
 import { cardShape, carriedBoard, carriedSettings, carryBoard, carrySettings, forgetCarried } from "../../client/tasks/board/carry";
 import type { TasksSnapshot } from "../../client/tasks/data";
 import { sampleCards } from "../../client/tasks/sample-cards";
@@ -7,7 +8,10 @@ import type { TaskCard } from "../../client/tasks/model";
 
 // What the board keeps on the JS global across a reconnect (`carry.ts`).
 
-afterEach(() => forgetCarried());
+afterEach(() => {
+  setBoardAccess("owner");
+  forgetCarried();
+});
 
 const options = { doneWindow: "24h", includeDone: true } as const;
 
@@ -68,4 +72,20 @@ describe("carried board", () => {
     expect(shape).toContain("labels[].name");
     expect(shape).toContain("location.git.ahead");
   });
+});
+
+it("keeps the owner's reconnect snapshot private while resolving access and on a shared board", () => {
+  const original = snapshot();
+  carryBoard("h1", options, original);
+  carrySettings("h1", DEFAULT_TASKS_SETTINGS);
+  setBoardAccess("owner", DEFAULT_TASKS_SETTINGS, true);
+  expect(carriedBoard("h1", options)).toBeNull();
+  setBoardAccess("pending");
+  expect(carriedBoard("h1", options)).toBeNull();
+  expect(carriedSettings("h1")).toBeNull();
+  setBoardAccess("read", DEFAULT_TASKS_SETTINGS);
+  expect(carriedBoard("h1", options)).toBeNull();
+  carryBoard("h1", options, snapshot());
+  setBoardAccess("owner");
+  expect(carriedBoard("h1", options)?.lanes).toBe(original.lanes);
 });

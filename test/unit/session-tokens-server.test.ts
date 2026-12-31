@@ -3,7 +3,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { claudeProjectName, createKeyedSerial, createSessionTokenReader, createSessionTokenWatch, WATCH_AGENT_MS, WATCH_MS, type SessionAgent } from "../../server/tasks/session-tokens";
+import { sessionHomes } from "../../server/session-home";
 import type { SessionTokens } from "../../shared/tasks-rpc";
+
+it("coalesces provider requests and expires token watch configuration without caching failures", async () => {
+  const get = vi.fn(async () => ({ config: { providers: {} } }));
+  const homes = sessionHomes({ paseo: { config: { get } } } as never, 5000);
+  vi.useFakeTimers();
+  try {
+    get.mockRejectedValueOnce(new Error("offline"));
+    await expect(homes.providers!()).rejects.toThrow("offline");
+    await Promise.all([homes.providers!(), homes.providers!()]);
+    vi.advanceTimersByTime(1000);
+    await homes.providers!();
+    expect(get).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(4000);
+    await homes.providers!();
+    expect(get).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 const SESSION = "3f559794-3913-4502-b5b8-5a6ffb165dcb";
 const THREAD = "01a142c1-8d72-7961-b1e5-f69750db7e6b";
@@ -270,4 +290,20 @@ describe("session token watch", () => {
     expect(seen).toEqual([null, { total: 9, cached: 0 }, { total: 40, cached: 4 }]);
     watch.stopAll();
   });
+});
+
+it("keeps token counts separate when two Claude instances share a session ID", async () => {
+  const config = { providers: {
+    claude: { env: { CLAUDE_CONFIG_DIR: join(dir, "inherited") } },
+    inherited: { extends: "claude" },
+    work: { extends: "claude", instanceSettings: { configDir: { mode: "custom", path: join(dir, "work") } } },
+    other: { extends: "claude", env: { CLAUDE_CONFIG_DIR: join(dir, "other") } },
+  } };
+  const tokens = createSessionTokenReader({ claudeDir, providers: async () => config.providers });
+  for (const [provider, total] of [["work", 7], ["other", 11], ["inherited", 13]] as const) {
+    const project = join(dir, provider, "projects", claudeProjectName(claudeAgent().cwd));
+    await mkdir(project, { recursive: true });
+    await writeFile(join(project, SESSION + ".jsonl"), claudeLine("m", { input_tokens: total }));
+    expect(await tokens.read({ ...claudeAgent(), provider })).toEqual({ total, cached: 0 });
+  }
 });

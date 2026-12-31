@@ -105,8 +105,8 @@ const BLOCK_SELECTOR = "[data-bcblock]";
 /** The bar's host, for layers that must treat a press on it as their own. */
 export const SELECTION_BAR_SELECTOR = "[data-bcselectionbar]";
 const CODE_SELECTOR = "[data-bccode]";
-/** The host composer input carries `dataSet={{ composerInput: "" }}`. */
-const COMPOSER_SELECTOR = "[data-composer-input]";
+// 0.23 uses a rich prompt editor. Earlier hosts mark the input or its wrapper.
+const COMPOSER_SELECTOR = "[data-prompt-editor], [data-composer-input]";
 /** A translatable surface carries its conversation (`selectionScopeDataSet`). */
 const SCOPE_SELECTOR = `[data-${SELECTION_SCOPE_ATTRIBUTES.agent}]`;
 /** The widest the translation panel grows, and its body's tallest. */
@@ -286,10 +286,9 @@ function readSelection(): Snapshot | null {
   return { text, isCode, canAddToChat, rects, element, surface, endSurface, scope: crossScope ?? scopeOf(surface), blocks };
 }
 
-type Field = HTMLTextAreaElement | HTMLInputElement;
-
-function fieldOf(marked: Element): Field | null {
+function fieldOf(marked: Element): HTMLElement | null {
   if (marked instanceof HTMLTextAreaElement || marked instanceof HTMLInputElement) return marked;
+  if (marked instanceof HTMLElement && marked.hasAttribute("data-prompt-editor")) return marked;
   return marked.querySelector("textarea, input");
 }
 
@@ -300,14 +299,41 @@ function fieldOf(marked: Element): Field | null {
  * The search widens from the selection outwards, one ancestor at a time, and
  * takes the first composer that is on screen.
  */
-export function nearestComposer(from: Element | null): Field | null {
+export function nearestComposer(from: Element | null): HTMLElement | null {
+  // Read-only previews, archived chats and panes still loading can have no input at all.
+  const boundary = from?.closest?.('[data-bccomposer], [data-bcnocomposer], [data-testid^="workspace-pane-"]');
+  if (boundary?.hasAttribute("data-bcnocomposer")) return null;
   for (let scope = from; scope; scope = scope.parentElement) {
     for (const marked of Array.from(scope.querySelectorAll(COMPOSER_SELECTOR))) {
       const field = fieldOf(marked);
-      if (field && field.getClientRects().length > 0) return field;
+      if (!field || field.getClientRects().length === 0) continue;
+      // Never skip a locked composer and insert into another visible pane.
+      if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
+        return field.disabled || field.readOnly ? null : field;
+      }
+      return field.isContentEditable ? field : null;
     }
+    if (scope === boundary) break;
   }
   return null;
+}
+
+/** The rich editor uses one paragraph per line, including blank lines. */
+function promptPrefix(editor: HTMLElement): string {
+  const selection = editor.ownerDocument.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+  // innerText adds line breaks for empty paragraphs and trailing placeholders.
+  let prefix: ParentNode = editor;
+  if (range && editor.contains(range.startContainer)) {
+    range.collapse(true);
+    range.setStart(editor, 0);
+    prefix = range.cloneContents();
+  }
+  return Array.from(prefix.childNodes, (node) => node.textContent).join("\n");
+}
+
+function dispatchPaste(input: HTMLElement, data: DataTransfer) {
+  return !input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
 }
 
 /**
@@ -325,15 +351,24 @@ export function insertIntoComposer(snippet: string, from: Element | null, separa
   const input = nearestComposer(from);
   if (!input) return false;
 
+  const quote = (head: string) => {
+    const lead = separate === "line" ? (head.length === 0 || head.endsWith("\n") ? "" : "\n")
+      : !separate || head.length === 0 || head.endsWith("\n\n") ? "" : head.endsWith("\n") ? "\n" : "\n\n";
+    return lead + composerQuoteText(snippet);
+  };
+  if (!(input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement)) {
+    // Let the prompt editor own the transaction, selection, tokens and undo history.
+    input.focus();
+    const data = new DataTransfer();
+    data.setData("text/plain", quote(promptPrefix(input)));
+    return dispatchPaste(input, data);
+  }
+
   const before = input.value;
   const start = input.selectionStart ?? before.length;
   const end = input.selectionEnd ?? start;
   const head = before.slice(0, start);
-  // Keep the entry point’s leading spacing: a blank line, none, or a line
-  // break to start a Markdown table.
-  const lead = separate === "line" ? (head.length === 0 || head.endsWith("\n") ? "" : "\n")
-    : !separate || head.length === 0 || head.endsWith("\n\n") ? "" : head.endsWith("\n") ? "\n" : "\n\n";
-  const insert = lead + composerQuoteText(snippet);
+  const insert = quote(head);
   const next = head + insert + before.slice(end);
   const caret = head.length + insert.length;
 
@@ -370,8 +405,7 @@ export function pasteImagesIntoComposer(files: readonly File[], from: Element | 
   const data = new DataTransfer();
   for (const file of files) data.items.add(file);
   input.focus();
-  const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
-  return !input.dispatchEvent(event);
+  return dispatchPaste(input, data);
 }
 
 /** A `data:` URI as a file named after the path it was read from. */
@@ -397,6 +431,8 @@ export function dataUriFile(dataUri: string, path: string): File | null {
 }
 
 // The floating controls' sizing and motion, with the task card's corners and shadow.
+// Translation uses the hover preview's panel, header and scroll body. Its
+// title glyph is centered in a button box and faded to match the muted label.
 const BAR_CSS = `
 :host { all: initial; }
 .bar {
@@ -436,7 +472,7 @@ const BAR_CSS = `
 .resize-left { left: 0; }
 .resize-right { right: 0; }
 .resize-bottom { left: 8px; right: 16px; bottom: 0; height: 8px; cursor: ns-resize; }
-/* Translating, the bar becomes the hover preview's panel: its corner, shadow and header strip. */
+
 .bar.translating {
   width: var(--bc-panel-width);
   padding: 0;
@@ -444,7 +480,7 @@ const BAR_CSS = `
   box-shadow: var(--bc-panel-shadow);
 }
 @media (hover: hover) { .bar.translating:hover { box-shadow: var(--bc-panel-shadow); } }
-/* The hover preview's header, toolbar buttons and scroll body (\`ui/preview-panel-dom.ts\`). */
+
 ${previewPanelCss({ head: ".bar.translating .row", button: ".bar.translating :is(.row, .panel-actions) .btn", body: ".panel-body", bodyBottom: 0 })}
 .panel {
   display: none;
@@ -482,14 +518,14 @@ ${previewPanelCss({ head: ".bar.translating .row", button: ".bar.translating :is
 .panel-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .panel-toggle { padding: 0; width: ${FLOAT.item}px; height: ${FLOAT.item}px; justify-content: center; }
 .row .panel-toggle span { display: none; }
-/* The preview's title: its glyph centred in a button's box, then the name, both muted. */
+
 .panel-heading { display: none; align-items: center; gap: ${PREVIEW_HEADER.gap}px; height: ${FLOAT.item}px; color: var(--bc-bar-icon); font-size: ${UI_SCALE.base}px; font-weight: 400; white-space: nowrap; }
 .panel-heading svg { width: ${FLOAT.iconSize}px; height: ${FLOAT.iconSize}px; margin: 0 ${(FLOAT.item - FLOAT.iconSize) / 2}px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: ${PREVIEW_ICON_STROKE}; stroke-linecap: round; stroke-linejoin: round; }
 .bar.translating .panel-heading { display: flex; }
 .bar.translating .translate-action { display: none; }
 .row .panel-settings { margin-left: auto; padding: 0; width: ${FLOAT.item}px; height: ${FLOAT.item}px; justify-content: center; }
 .panel-model { display: flex; align-items: center; gap: 4px; min-width: 0; }
-/* Faded so the logo sits at the weight of the muted text beside it. */
+
 .model-mark { width: 11px; height: 11px; flex: 0 0 auto; object-fit: contain; opacity: 0.7; }
 .panel-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-grid { display: grid; grid-template-columns: repeat(2, ${10 / 3}px); grid-template-rows: repeat(3, ${10 / 3}px); gap: 2px; width: ${26 / 3}px; height: 14px; flex: 0 0 auto; }

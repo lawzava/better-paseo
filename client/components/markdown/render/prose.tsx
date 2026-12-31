@@ -184,7 +184,27 @@ export function NativeProseGroup({ context, tokens, inQuote = false }: {
     blockTokens={tokens} gap={inQuote ? space.xs : context.metrics.blockGap} />;
 }
 
+// Cache native markdownStyle per (MarkdownStyles, style object, gap, unordered)
+// so scrolling iOS replies reuses flattened styles and processed colors in O(1).
+const nativeStyleCache = new WeakMap<object, WeakMap<object, Map<string, ReturnType<typeof buildNativeStyle>>>>();
+
 function nativeStyle(style: TextProps["style"], context: RenderContext, gap = 0, unordered = false) {
+  if (style && typeof style === "object" && !Array.isArray(style)) {
+    let byStyle = nativeStyleCache.get(context.styles);
+    let byKey = byStyle?.get(style);
+    const cacheKey = `${gap}|${unordered ? 1 : 0}|${context.variant}|${context.tokens.codePath}`;
+    const cached = byKey?.get(cacheKey);
+    if (cached) return cached;
+    const built = buildNativeStyle(style, context, gap, unordered);
+    if (!byStyle) nativeStyleCache.set(context.styles, byStyle = new WeakMap());
+    if (!byKey) byStyle.set(style, byKey = new Map());
+    byKey.set(cacheKey, built);
+    return built;
+  }
+  return buildNativeStyle(style, context, gap, unordered);
+}
+
+function buildNativeStyle(style: TextProps["style"], context: RenderContext, gap = 0, unordered = false) {
   const base = StyleSheet.flatten(style) ?? {};
   const { styles, tokens, metrics } = context;
   const faviconSize = linkFaviconSize(metrics.bodySize);
@@ -254,11 +274,9 @@ function IOSProse(props: Props) {
   // Ordinary prose carries no clipboard controllers, effects, or path-context subscriptions.
   const nativeNode = source.links.some((link) => link.kind !== "url")
     ? <IOSProseWithPaths component={NativeProse} nativeProps={nativeProps} source={source} context={context} />
-    : <NativeProse {...nativeProps} onLinkPress={({ nativeEvent }: LinkEvent) => {
-      selection?.cancel();
-      const link = source.links[linkIndex(nativeEvent.url)];
-      if (link?.kind === "url") openLink(link.target);
-    }} />;
+    : source.links.length > 0
+      ? <IOSProseWithWebLinks component={NativeProse} nativeProps={nativeProps} source={source} />
+      : <NativeProse {...nativeProps} onLinkPress={() => selection?.cancel()} />;
   return <NativeProseBoundary fallback={() => renderFallbackProse(props, Boolean(selection?.selected))}>{nativeNode}</NativeProseBoundary>;
 }
 
@@ -266,6 +284,32 @@ interface LinkEvent { nativeEvent: { url: string } }
 function linkIndex(url: string): number {
   const match = /^bc-prose:\/\/(?:path\/)?(\d+)$/.exec(url);
   return match ? Number(match[1]) : -1;
+}
+
+/**
+ * A hold on a web link copies its address, as `WebLink` does off the native
+ * view. With `enableLinkPreview` off the native view withholds the system
+ * link menu and reports the hold here instead, so a view without this
+ * handler does nothing on a hold.
+ */
+function copyHeldLink(source: NativeProseSource, copy: ReturnType<typeof useCopy>["copy"]) {
+  return ({ nativeEvent }: LinkEvent) => {
+    const link = source.links[linkIndex(nativeEvent.url)];
+    if (link?.kind === "url") void copy(link.target, { feedback: "toast", label: "Copy link" });
+  };
+}
+
+/** Web links only: the clipboard, and none of the path subscriptions. */
+function IOSProseWithWebLinks({ component: Component, nativeProps, source }: {
+  component: ElementType; nativeProps: Record<string, unknown>; source: NativeProseSource;
+}) {
+  const selection = useContext(BlockSelectionContext);
+  const { copy } = useCopy();
+  return <Component {...nativeProps} onLinkPress={({ nativeEvent }: LinkEvent) => {
+    selection?.cancel();
+    const link = source.links[linkIndex(nativeEvent.url)];
+    if (link?.kind === "url") openLink(link.target);
+  }} onLinkLongPress={copyHeldLink(source, copy)} />;
 }
 
 function IOSProseWithPaths({ component: Component, nativeProps, source, context }: {
@@ -293,5 +337,5 @@ function IOSProseWithPaths({ component: Component, nativeProps, source, context 
     if (!reveal) {
       void copy(absolutePath, { feedback: "toast", label: "Copy path" });
     } else reveal(absolutePath, copyLabel);
-  }} />;
+  }} onLinkLongPress={copyHeldLink(source, copy)} />;
 }

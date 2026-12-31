@@ -36,7 +36,7 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
       const empty = props.ListEmptyComponent as React.ReactNode;
       return React.createElement(
         "FlatList",
-        { ref: props.ref, testID: props.testID, refreshing: props.refreshing, onRefresh: props.onRefresh, refreshControl: props.refreshControl, alwaysBounceVertical: props.alwaysBounceVertical, onContentSizeChange: props.onContentSizeChange, onScroll: props.onScroll, contentOffset: props.contentOffset, contentContainerStyle: props.contentContainerStyle, onScrollToIndexFailed: props.onScrollToIndexFailed, onEndReached: props.onEndReached, data: props.data, extraData: props.extraData, viewabilityConfigCallbackPairs: props.viewabilityConfigCallbackPairs },
+        { ref: props.ref, testID: props.testID, refreshing: props.refreshing, onRefresh: props.onRefresh, refreshControl: props.refreshControl, alwaysBounceVertical: props.alwaysBounceVertical, onContentSizeChange: props.onContentSizeChange, onScroll: props.onScroll, scrollEventThrottle: props.scrollEventThrottle, contentOffset: props.contentOffset, contentContainerStyle: props.contentContainerStyle, onScrollToIndexFailed: props.onScrollToIndexFailed, onEndReached: props.onEndReached, data: props.data, extraData: props.extraData, viewabilityConfigCallbackPairs: props.viewabilityConfigCallbackPairs },
         data.length
           ? data.map((item, index) => {
               host.rowRenders += 1;
@@ -72,7 +72,7 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
         React.createElement("SidebarRow", { label: props.label, active: props.active, onPress: props.onPress }, props.trailing),
     };
   })();
-  return { ...fromReactNative, ...fromUi };
+  return { ...fromReactNative, ...fromUi, ProviderIcon: "ProviderIcon" };
 });
 const host = vi.hoisted(() => ({
   external: vi.fn(async (_url: string) => {}),
@@ -83,6 +83,7 @@ const host = vi.hoisted(() => ({
   counts: null as { running: number; needsInput: number; review: number; done: number; hidden?: import("../../client/tasks/model").TaskCard[]; questions?: import("../../client/tasks/model").TaskCard[] } | null,
   /** The filters the sidebar row last counted with. */
   countScope: null as unknown,
+  remoteRpc: null as null | ((server: string, name: string, input: unknown) => Promise<unknown>),
   canStop: false,
   updateState: { state: "idle" } as unknown,
   agentUpdates: { state: "idle", entries: [], error: null } as unknown,
@@ -129,6 +130,8 @@ const shortcuts = vi.hoisted(() => ({
 }));
 vi.mock("@getpaseo/plugin/client", () => ({
   openExternalUrl: host.external,
+  useHosts: () => [],
+  useWorkspaceLayout: (_id: string, select?: (layout: { tabs: never[] }) => boolean) => select ? select({ tabs: [] }) : { open: vi.fn() },
   useActionScope: (scope: string, { active }: { active: boolean }) => shortcuts.focused && active ? scope : null,
   useActionHandler: (action: string, handler: BoardActionHandler, { scope }: { scope: string | null }) => {
     // Paseo checks the installation's action ids even when the scope is inactive.
@@ -141,6 +144,8 @@ vi.mock("@getpaseo/plugin/client", () => ({
     }, [action, handler, scope]);
   },
   usePaseo: () => paseo,
+  useHostRpc: (contract: { name: string }) => React.useMemo(() => host.remoteRpc
+    ? (server: string, input: unknown) => host.remoteRpc!(server, contract.name, input) : undefined, [contract]),
   useRpc: (contract: { name: string }) => (input: { agentIds?: string[] }) => {
     if (host.rpc) return host.rpc(contract.name, input);
     return Promise.resolve(contract.name === "tasks.availability" ? { entries: input.agentIds!.map((agentId) => ({ agentId, availability: { issue: null, blocked: {} } })) } : contract.name === "settings.agent-updates" ? host.agentUpdates : contract.name === "settings.update-check" ? host.updateState : { stop: host.canStop });
@@ -231,6 +236,7 @@ import { CardCell, RollingCount, RollingTotal, SlashMark, WindowSegments, laneHu
 import { createLaneMotionStore, LaneMotionLayer, LaneMotionProvider } from "../../client/tasks/board/lane-motion";
 import { TasksSidebarEntry } from "../../client/tasks/board/sidebar-entry";
 import { setHostsApiForTests } from "../../client/tasks/board/all-hosts";
+import { setBoardAccess } from "../../client/tasks/board/access";
 import { contributeTasks } from "../../client/tasks/contribute";
 import { boardClearCount, consumeBoardOpen, encodeBoardParams, lastBoardParams, rememberBoardParams, rememberBoardRoute, rememberCollapsed, rememberLane, rememberedLane, rememberedCollapsed, requestBoardClear, requestBoardOpen, resetBoardSessions, EMPTY_PARAMS, type BoardParams } from "../../client/tasks/board/params";
 import { TabletToolbar } from "../../client/tasks/board/tablet-toolbar";
@@ -459,13 +465,26 @@ function failDeviceWrite() {
   vi.spyOn(storage, "write").mockImplementationOnce(() => { throw new Error("Disk full"); });
 }
 
-// The header and AgentChat share the page marker, but only AgentChat owns embedded controls.
-function chatFocus(control: string, embedded = true) {
-  const ancestors = ["[data-bcdetailchat]", control, embedded ? '[data-testid="detail-chat"]' : '[data-testid="detail-chat-back"]'];
-  return {
-    inBoard: true,
-    closest: (selector: string) => selector.split(/,\s*/).some((part) => ancestors.includes(part)) ? {} : null,
+// The header and AgentChat share the sidebar page marker, not the embedded controls.
+function chatFocus(tagName: string, control = tagName.toLowerCase(), { header = false, phone = false } = {}) {
+  const tabbable = control === '[tabindex="0"]' || control === '[data-testid="agent-chat-scroll"]';
+  const board = { tabIndex: -1 };
+  const chat = { contains: (node: unknown) => node !== board };
+  const focus = {
+    tagName, inBoard: !phone, tabIndex: tagName === "SPAN" || control === "div" ? -1 : 0,
+    matches: (selector: string) => selector === control,
+    closest(selector: string): object | null {
+      if (selector === '[data-testid="detail-chat"]') return header ? null : chat;
+      if (selector === '[data-testid="detail-chat-back"]') return header ? focus : null;
+      if (selector === "[data-bcdetailchat]") return phone ? null : board;
+      if (selector === "[tabindex]") {
+        if (!tabbable) return phone ? null : board;
+        return tagName === "DIV" ? focus : { tagName: "DIV", tabIndex: 0, matches: focus.matches };
+      }
+      return selector.split(/,\s*/).some((part) => part === tagName.toLowerCase() || part === control) ? focus : null;
+    },
   };
+  return focus;
 }
 
 /** Browser focus and both key phases, without RNW swallowing a card's activation. */
@@ -541,6 +560,7 @@ beforeEach(() => {
   host.settings = { ...DEFAULT_TASKS_SETTINGS };
   host.titleSettings = null;
   host.counts = null;
+  host.remoteRpc = null;
   host.canStop = false;
   host.updateState = { state: "idle" };
   host.agentUpdates = { state: "idle", entries: [], error: null };
@@ -1477,6 +1497,13 @@ describe("Tasks search coverage and centred toolbar", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     await act(async () => { renderer = TestRenderer.create(screen(false)); });
     layOut(1600);
+    act(() => updateEnhancerPreferences({ autoUpdateCheck: false }));
+    expect(hostsById("board-release-notice")).toHaveLength(0);
+    act(() => updateEnhancerPreferences({ autoUpdateCheck: true }));
+    expect(hostsById("board-release-notice")).toHaveLength(1);
+    act(() => hostsById("release-later")[0]!.props.onPress());
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+    expect(hostsById("board-release-notice")).toHaveLength(0);
     expect(hostsById("desktop-more-update-dot")).toHaveLength(1);
     act(() => hostsById("desktop-toolbar-more")[0]!.props.onPress());
     expect(hostsById("desktop-settings-update-dot")).toHaveLength(1);
@@ -1487,7 +1514,7 @@ describe("Tasks search coverage and centred toolbar", () => {
       { state: "failed" },
     ]) {
       host.updateState = result;
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
       expect(hostsById("desktop-more-update-dot")).toHaveLength(0);
       expect(hostsById("desktop-settings-update-dot")).toHaveLength(0);
     }
@@ -1511,7 +1538,7 @@ describe("Tasks search coverage and centred toolbar", () => {
     expect(Math.abs(dotFrame.left - (labelFrame.left + labelFrame.width) - 4)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(dotFrame.top + dotFrame.height / 2 - (labelFrame.top + labelFrame.height / 2))).toBeLessThanOrEqual(0.5);
     host.agentUpdates = { state: "done", entries: [{ provider: "codex", status: "current", updateAvailable: false }], error: null };
-    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
     expect(hostsById("desktop-more-update-dot")).toHaveLength(0);
   });
 
@@ -1547,7 +1574,7 @@ describe("Tasks search coverage and centred toolbar", () => {
     act(() => menuOption(BOARD_STRINGS.en.openSettings).props.onPress());
     expect(openSettings).toHaveBeenCalledOnce();
     host.agentUpdates = { state: "done", entries: [{ provider: "codex", status: "current", updateAvailable: false }], error: null };
-    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
     expect(hostsById("tablet-view-update-dot")).toHaveLength(0);
   });
 
@@ -3102,7 +3129,61 @@ describe("Tasks board, desktop", () => {
     }
   });
 
-  it.each(["root", "header"])("gives O to the open sidebar conversation only outside text entry (%s)", async (focus) => {
+  it("leaves board keys with embedded chat controls until focus returns to the board", async () => {
+    host.canStop = true;
+    const { doc, root, key } = renderFocusBoard();
+    try {
+      const running = () => cards().find((card) => card.props.card.id === "sample-running")!;
+      await act(async () => running().props.onSelect(running().props.card));
+      await act(async () => hostsById("detail-chat-open")[0]!.props.onPress());
+      const blur = vi.fn();
+      for (const control of [
+        chatFocus("BUTTON"), chatFocus("A", "a[href]"), chatFocus("SPAN", '[role="button"]'),
+        chatFocus("DIV", '[tabindex="0"]'), chatFocus("SPAN", '[tabindex="0"]'),
+        chatFocus("SELECT"), { ...chatFocus("INPUT"), type: "radio" },
+      ]) {
+        doc.activeElement = { ...control, blur };
+        for (const value of ["j", "k", "ArrowUp", " ", "Enter", "Backspace", "Escape"]) {
+          expect(key(value).defaultPrevented, `${control.tagName}: ${value}`).toBe(false);
+        }
+      }
+      expect(hostsById("detail-chat")[0]?.props.agentId).toBe("sample-running");
+      expect(blur).not.toHaveBeenCalled();
+      expect(openAgent).not.toHaveBeenCalled();
+
+      act(() => running().props.onStop(running().props.card));
+      expect(running().props.stopPhase).toBe("confirming");
+      doc.activeElement = chatFocus("BUTTON");
+      const escape = key("Escape");
+      expect(running().props.stopPhase).toBe("idle");
+      expect(escape.preventDefault).not.toHaveBeenCalled();
+      expect(escape.stopPropagation).not.toHaveBeenCalled();
+      expect(hostsById("detail-chat")).toHaveLength(1);
+
+      for (const editor of [
+        { ...chatFocus("INPUT"), type: "text" }, chatFocus("TEXTAREA"),
+        { ...chatFocus("DIV", '[role="textbox"]'), isContentEditable: true },
+      ]) {
+        blur.mockClear();
+        doc.activeElement = { ...editor, blur };
+        expect(key("j").defaultPrevented).toBe(false);
+        expect(key("Escape").defaultPrevented).toBe(true);
+        expect(blur).toHaveBeenCalledOnce();
+        expect(hostsById("detail-chat")[0]?.props.agentId).toBe("sample-running");
+      }
+
+      doc.activeElement = root;
+      expect(key("j").defaultPrevented).toBe(true);
+      expect(hostsById("detail-chat")).toHaveLength(0);
+      expect(renderer!.root.findByType(TaskDetailCards).props.card.id).not.toBe("sample-running");
+    } finally {
+      act(() => renderer?.unmount());
+      renderer = undefined;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["root", "header"])("gives O to the open sidebar conversation only outside text entry and chat controls (%s)", async (focus) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const browser = renderFocusBoard();
     try {
@@ -3112,7 +3193,7 @@ describe("Tasks board, desktop", () => {
       const click = vi.fn(hostsById("detail-chat-open-tab")[0]!.props.onPress);
       Object.assign(browser.root, { querySelector: (selector: string) =>
         selector === '[data-testid="detail-chat-open-tab"]' ? { click } : null });
-      for (const field of [{ tagName: "INPUT" }, { tagName: "TEXTAREA" }, { isContentEditable: true }]) {
+      for (const field of [{ tagName: "INPUT" }, { tagName: "TEXTAREA" }, { isContentEditable: true }, chatFocus("A", "a[href]")]) {
         browser.doc.activeElement = { ...field, inBoard: true };
         expect(browser.key("o").preventDefault).not.toHaveBeenCalled();
       }
@@ -3121,11 +3202,12 @@ describe("Tasks board, desktop", () => {
         browser.key("o", false, flags);
       }
       expect(click).not.toHaveBeenCalled();
-      if (focus === "header") browser.doc.activeElement = chatFocus('[role="button"]', false);
+      if (focus === "header") browser.doc.activeElement = chatFocus("DIV", '[role="button"]', { header: true });
       expect(browser.key("o").preventDefault).toHaveBeenCalledOnce();
       expect(click).toHaveBeenCalledOnce();
       expect(openAgent).toHaveBeenCalledExactlyOnceWith({ agentId: "sample-running" });
       expect(hostsById("detail-chat")).toHaveLength(0);
+      browser.doc.activeElement = browser.root;
       browser.key("]");
       const lookup = vi.fn(() => null);
       Object.assign(browser.doc, { getElementById: lookup });
@@ -3139,7 +3221,7 @@ describe("Tasks board, desktop", () => {
     }
   });
 
-  const backKeys = ["Backspace", "Escape"].flatMap((key) => ["root", "header"].map((focus) => ({ key, focus })));
+  const backKeys = ["Backspace", "Escape"].flatMap((key) => ["root", "header", "timeline", "scroll"].map((focus) => ({ key, focus })));
   it.each(backKeys)("returns only from the conversation to the same Messages tab with $key ($focus)", async ({ key, focus }) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const browser = renderFocusBoard();
@@ -3154,7 +3236,10 @@ describe("Tasks board, desktop", () => {
         return selector === '[data-testid="detail-chat-back"]' && back ? { click: back.props.onPress } : null;
       } });
       await act(async () => hostsById("detail-chat-open")[0]!.props.onPress());
-      for (const active of [{ tagName: "INPUT", inBoard: true, blur() {} }, { isContentEditable: true, inBoard: true, blur() {} }, { inBoard: false }]) {
+      for (const active of [
+        { tagName: "INPUT", inBoard: true, blur() {} }, { isContentEditable: true, inBoard: true, blur() {} },
+        chatFocus("BUTTON"), { inBoard: false },
+      ]) {
         browser.doc.activeElement = active;
         browser.key(key);
         expect(hostsById("detail-chat")).toHaveLength(1);
@@ -3168,9 +3253,12 @@ describe("Tasks board, desktop", () => {
       expect(browser.key(key).preventDefault).not.toHaveBeenCalled();
       expect(hostsById("detail-chat")).toHaveLength(1);
       panelOpen = false;
-      if (focus === "header") browser.doc.activeElement = chatFocus('[role="button"]', false);
+      if (focus === "header") browser.doc.activeElement = chatFocus("DIV", '[role="button"]', { header: true });
+      if (focus === "timeline") browser.doc.activeElement = chatFocus("DIV");
+      if (focus === "scroll") browser.doc.activeElement = chatFocus("DIV", '[data-testid="agent-chat-scroll"]');
       await act(async () => { expect(browser.key(key).preventDefault).toHaveBeenCalled(); });
       expect(hostsById("detail-chat")).toHaveLength(0);
+      browser.doc.activeElement = browser.root;
       browser.key(key, false, { repeat: true });
       expect(browser.key("Backspace").preventDefault).not.toHaveBeenCalled();
       expect(hostsById("detail-tab-messages")[0]).toBe(messages);
@@ -4752,7 +4840,7 @@ describe("Tasks board, desktop", () => {
         expect(handle().props.onStartShouldSetPanResponder()).toBe(true);
         handle().props.onPanResponderGrant();
       });
-      const max = Math.min(800, viewport - 12 - 612);
+      const max = Math.min(1200, viewport - 12 - 612);
       expect(hostsById("floating-sidebar-resize")).toHaveLength(0);
       expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style)).toMatchObject({ width: 3, height: 36, opacity: 0.45 });
       expect(StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style).boxShadow).toBeUndefined();
@@ -5012,7 +5100,7 @@ describe("Tasks board, desktop", () => {
       expect(StyleSheet.flatten(hostsById("sidebar-slot")[0]!.props.style)).toMatchObject({ top: 0, bottom: 0 });
       expect(hostsById("sidebar-inline")).toHaveLength(0);
       act(() => hostsById("sidebar-resize")[0]!.props.onPointerDown({ nativeEvent: { pageX: 1000, clientY: 200 } }));
-      for (const [pageX, expected] of [[0, 800], [2000, 260], [950, 430]] as const) {
+      for (const [pageX, expected] of [[0, Math.min(1200, viewport - 24)], [2000, 260], [950, 430]] as const) {
         act(() => listeners.get("pointermove")!({ pageX, clientY: 200 }));
         act(() => { vi.advanceTimersByTime(16); });
         expect(width()).toBe(expected);
@@ -5377,9 +5465,14 @@ describe("Tasks board, desktop", () => {
 
   it("lets the host own H/J/K/L only in the active board, even after a rebind or unassignment", async () => {
     const noop = () => () => {};
+    // A reconnect must authorize the carried board before activating its shortcuts.
+    host.settings = null;
+    carrySettings("host-1", DEFAULT_TASKS_SETTINGS);
     const cleanup = contributeTasks({
       addScreen: noop, addSidebarHeaderItem: noop, addCommandCenterItem: noop,
-      rpc: () => new Promise(() => {}),
+      rpc: async ({ name }: { name: string }) => name === "tasks.access"
+        ? { status: "ready", access: "owner", scoped: false, values: DEFAULT_TASKS_SETTINGS }
+        : { entries: [] },
       addAction: ({ id }: { id: string }) => {
         expect(shortcuts.actions.has(id)).toBe(false);
         shortcuts.actions.add(id);
@@ -5395,13 +5488,12 @@ describe("Tasks board, desktop", () => {
       },
     } as never);
     try {
-      // A reconnect can render the carried board before the new installation registers actions.
-      host.settings = null;
-      carrySettings("host-1", DEFAULT_TASKS_SETTINGS);
       const { doc, root, board, focus, key } = renderFocusBoard();
+      expect(cards()).toHaveLength(0);
       expect(shortcuts.handlers.size).toBe(0);
       expect(key("j").preventDefault).not.toHaveBeenCalled();
-      act(() => setTasksEnabled(true));
+      await act(async () => {});
+      layOut(2000);
       const moves = () => [...shortcuts.bindings.values()].filter((binding) => binding.when?.scope === "tasks.board");
       expect(moves().map((binding) => binding.combo).sort()).toEqual(["H", "J", "K", "L", "Q"]);
       expect(shortcuts.handlers.size).toBe(5);
@@ -5420,6 +5512,14 @@ describe("Tasks board, desktop", () => {
       expect(shortcuts.handlers.size).toBe(0);
       await act(async () => hostsById("quick-task-cancel")[0]!.props.onPress());
       act(() => cards().find((card) => card.props.card.id === selected.id)!.props.onSelect(selected));
+      await act(async () => hostsById("detail-chat-open")[0]!.props.onPress());
+      for (const control of [chatFocus("DIV", '[role="radio"]'), chatFocus("DIV", '[tabindex="0"]')]) {
+        doc.activeElement = control;
+        expect(dispatch("J")).toEqual({ handled: false });
+        expect(dispatch("K")).toEqual({ handled: false });
+      }
+      expect(hostsById("detail-chat")[0]?.props.agentId).toBe(selected.id);
+      focus(selected.id);
       dispatch("J");
       const moved = cards().find((card) => card.props.focused)!.props.card;
       expect(moved.id).not.toBe(selected.id);
@@ -8206,6 +8306,62 @@ describe("Tasks board, the 1 s clock", () => {
 });
 
 describe("Tasks board, phone", () => {
+  async function openCompactWebChat() {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    await act(async () => { renderer = TestRenderer.create(screen(true)); });
+    layOut(390);
+    await act(async () => hostsById("phone-stat-running")[0]!.props.onPress());
+    const row = cards().find((node) => node.props.card.id === "sample-running")!;
+    await act(async () => row.props.onSelect(row.props.card));
+    await act(async () => hostsById("detail-chat-open")[0]!.props.onPress());
+    return hostsById("detail-chat-modal")[0]!;
+  }
+
+  it("blurs the compact web embedded chat composer on the first Escape and returns on the next", async () => {
+    const modal = await openCompactWebChat();
+    const doc = { activeElement: null as unknown };
+    const blur = vi.fn(() => { doc.activeElement = null; });
+    doc.activeElement = { ...chatFocus("TEXTAREA", "textarea", { phone: true }), blur };
+    const escape = () => {
+      vi.stubGlobal("document", doc);
+      try { modal.props.onRequestClose(); } finally { vi.unstubAllGlobals(); }
+    };
+    await act(async () => escape());
+    expect(blur).toHaveBeenCalledOnce();
+    expect(hostsById("detail-chat")[0]?.props.agentId).toBe("sample-running");
+    await act(async () => escape());
+    expect(hostsById("detail-chat")).toHaveLength(0);
+  });
+
+  it.each(["Backspace", "Escape"])("leaves %s with embedded chat controls but returns from the header on compact web", async (key) => {
+    const modal = await openCompactWebChat();
+    const blur = vi.fn();
+    const press = (target: ReturnType<typeof chatFocus>, header = false) => {
+      if (key === "Backspace") {
+        const event = { key, target, nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+        modal.props.onKeyDown(event);
+        expect(event.preventDefault).toHaveBeenCalledTimes(header ? 1 : 0);
+        expect(event.stopPropagation).toHaveBeenCalledTimes(header ? 1 : 0);
+      } else {
+        vi.stubGlobal("document", { activeElement: { ...target, blur } });
+        try { modal.props.onRequestClose(); } finally { vi.unstubAllGlobals(); }
+      }
+    };
+    for (const target of [
+      chatFocus("DIV", '[role="button"]', { phone: true }),
+      { ...chatFocus("INPUT", "input", { phone: true }), type: "checkbox" },
+      chatFocus("DIV", '[tabindex="0"]', { phone: true }),
+      chatFocus("SPAN", '[tabindex="0"]', { phone: true }),
+    ]) {
+      await act(async () => press(target));
+      expect(hostsById("detail-chat")[0]?.props.agentId).toBe("sample-running");
+    }
+    expect(blur).not.toHaveBeenCalled();
+    await act(async () => press(chatFocus("DIV", '[role="button"]', { header: true, phone: true }), true));
+    expect(hostsById("detail-chat")).toHaveLength(0);
+    expect(hostsById("detail-tab-messages")[0]!.props.accessibilityState.selected).toBe(true);
+  });
+
   it.each(["ios", "android"].flatMap((os) => ["en", "zh"].flatMap((language) => [14, 21].map((base) => ({ os, language, base })))))
   ("$os $language UI $base keeps the phone update dot at the bottom right without replacing the filter badge", async ({ os, language, base }) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
@@ -8715,7 +8871,10 @@ describe("Tasks board, phone", () => {
     scroll(200);
     expect(hostsById("phone-scroll-top")).toHaveLength(0);
     expect(hostsById("phone-scroll-bottom")).toHaveLength(1);
+    const renders = host.rowRenders;
     scroll(625);
+    expect(host.rowRenders).toBe(renders);
+    expect(list().props.scrollEventThrottle).toBe(16);
     expect(hostsById("phone-scroll-top")).toHaveLength(0);
     expect(hostsById("phone-scroll-bottom")).toHaveLength(0);
     scroll(200);
@@ -11161,6 +11320,8 @@ describe("Tasks Command Center item", () => {
     const noop = () => () => {};
     const client = {
       addScreen: noop,
+      addAction: noop,
+      addKeybinding: noop,
       addSidebarHeaderItem: noop,
       addSettingsScreen: noop,
       openSettings: noop,
@@ -11474,13 +11635,13 @@ it.each((["ios", "android"] as const).flatMap((os) => ["needle", "needle 中文"
 });
 
 describe("Quick task creation", () => {
-  afterEach(() => setHostsApiForTests(null));
+  afterEach(() => { setHostsApiForTests(null); setBoardAccess("owner"); });
   const field = (name: string) => hostsById(`quick-task-${name}`)[0]!.props;
   const choose = async (name: string, value: string) => {
     expect(field(name).options.map((item: { value: string }) => item.value)).toContain(value);
     await act(async () => field(name).onValueChange(value));
   };
-  async function draft(fresh = false, controls = true) {
+  async function draft(fresh = false, controls = true, target = "other") {
     const workspace = { id: "ws", workspaceDirectory: "/project/sub", name: "Main", projectId: "prj" };
     const create = vi.fn(async () => ({ id: "agent" }));
     const createFresh = vi.fn(async () => ({ id: "new" }));
@@ -11502,18 +11663,19 @@ describe("Quick task creation", () => {
       },
       providers: { ...fake.providers, waitForReady: ready },
     };
-    let remote: unknown = api;
+    const hosts = target === "host-1" ? ["host-1"] : ["host-1", "other"];
+    let client: unknown = api;
     let remoteOnline = true;
     setHostsApiForTests({
-      useHosts: () => ["host-1", "other"].map((serverId) => ({
+      useHosts: () => hosts.map((serverId) => ({
         serverId, status: serverId === "other" && !remoteOnline ? "offline" : "online", label: serverId,
       })),
-      getPaseoClient: (id) => (id === "other" ? remote : paseo) as never,
+      getPaseoClient: (id) => (id === target ? client : paseo) as never,
     });
     await act(async () => { renderer = TestRenderer.create(screen(false)); });
     layOut(1440);
     await act(async () => field("open").onPress());
-    await choose("host", "other");
+    await choose("host", target);
     await choose("project", "prj");
     await choose("workspace", fresh ? "new" : "ws");
     expect(ready).toHaveBeenCalledWith({ cwd: fresh ? "/project" : "/project/sub" });
@@ -11531,7 +11693,7 @@ describe("Quick task creation", () => {
     expect(createFresh).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
     return {
-      api, workspace, provider, create, createFresh, ready, replace: () => { remote = paseo; },
+      api, workspace, provider, create, createFresh, ready, replace: () => { client = paseo; },
       disconnect() {
         remoteOnline = false;
         act(() => renderer!.update(screen(false)));
@@ -11539,6 +11701,46 @@ describe("Quick task creation", () => {
     };
   }
   const intent = { config: { provider: "tool/vendor/m", modeId: "ask", thinkingOptionId: "high" }, prompt: "Start here" };
+
+  it.each([false, true])("rejects a local draft when board access becomes read-only with the form open (fresh=%s)", async (fresh) => {
+    const { create, createFresh } = await draft(fresh, true, "host-1");
+    expect(field("host").value).toBe("host-1");
+    setBoardAccess("read");
+    await act(async () => field("submit").onPress());
+    expect(create).not.toHaveBeenCalled();
+    expect(createFresh).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("rejects a revoked selected account even with the form already open (fresh=%s)", async (fresh) => {
+    const { api, create, createFresh } = await draft(fresh);
+    Object.assign(api, { access: { status: async () => ({ currentAccount: { id: "reader", permissions: ["workspace.read"] } }) } });
+    await act(async () => field("submit").onPress());
+    expect(create).not.toHaveBeenCalled();
+    expect(createFresh).not.toHaveBeenCalled();
+  });
+
+  it("waits for selected-host access and rechecks the connection before writing", async () => {
+    const { api, create, replace } = await draft();
+    let resolve!: () => void;
+    Object.assign(api, { access: { status: async () => {
+      await new Promise<void>((done) => { resolve = done; });
+      return { currentAccount: { id: "writer", permissions: ["workspace.read", "workspace.write"] } };
+    } } });
+    let request!: Promise<void>;
+    await act(async () => { request = field("submit").onPress(); });
+    expect(create).not.toHaveBeenCalled();
+    replace();
+    await act(async () => { resolve(); await request; });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("allows a writable selected remote independently of a read-only home board", async () => {
+    const { api, create } = await draft();
+    setBoardAccess("read");
+    Object.assign(api, { access: { status: async () => ({ currentAccount: { id: "writer", permissions: ["workspace.read", "workspace.write"] } }) } });
+    await act(async () => field("submit").onPress());
+    expect(create).toHaveBeenCalledExactlyOnceWith(intent);
+  });
 
   it("omits mode and effort entirely for a provider that advertises neither", async () => {
     const { create } = await draft(false, false);
@@ -11736,61 +11938,101 @@ describe("the host filter on the desktop bar", () => {
     expect(lastBoardParams("host-1").hosts).toEqual([]);
   });
 
-  it.each(["web", "ios", "android"])("confirms remote host focus on %s before opening", async (os) => {
-    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
-    const phone = os !== "web";
-    const workspace = makeWorkspace({ id: "focus-workspace" });
-    const agent = makeAgent({ id: "shared-focus", workspaceId: workspace.id, title: "Remote", status: "running" });
-    const other = createFakePaseo({ agents: [agent], workspaces: [workspace] });
-    host.liveTasks = createFakePaseo({ agents: [agent], workspaces: [workspace] }).paseo;
+  it("routes title generation and marks to the remote installation for a shared agent id", async () => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    const workspace = makeWorkspace({ id: "test-space" });
+    const agent = makeAgent({ id: "shared-actions", workspaceId: workspace.id, status: "idle", title: "Original", lastUserMessageAt: new Date(Date.now() - 60000).toISOString(), updatedAt: new Date(Date.now() - 30000).toISOString() });
+    const fixture = { agents: [agent], workspaces: [workspace] };
+    host.liveTasks = createFakePaseo(fixture).paseo;
+    const other = createFakePaseo(fixture);
     setHostsApiForTests({
       useHosts: () => [{ serverId: "host-1", label: "Local", status: "online" }, { serverId: "studio", label: "Studio", status: "online" }],
       getPaseoClient: () => other.paseo,
     });
-    const view = (target: string, supportsFocusHost: boolean) => React.cloneElement(screen(phone, { host: target }), {
-      navigation: { openAgent, openWorkspace: vi.fn(), supportsFocusHost },
-    } as never);
+    let unread = false;
+    let delaySync = false;
+    let releaseSync: (() => void) | undefined;
+    const invoke = vi.fn(async (server: string, name: string, input: unknown) => {
+      expect(server).toBe("studio");
+      if (name === "tasks.capabilities") return { stop: true, read: true };
+      if (name === "tasks.sync" && delaySync) {
+        delaySync = false;
+        return new Promise((resolve) => { releaseSync = () => resolve({ reads: [], unreads: [], origins: null }); });
+      }
+      if (name === "tasks.sync") return { reads: [], unreads: unread ? [{ agentId: agent.id, unreadAt: new Date().toISOString() }] : [], origins: null };
+      if (name === "tasks.unread") unread = true;
+      if (name === "tasks.read" || name === "tasks.unread-clear") unread = false;
+      if (name === "tasks.title-update") return { state: "done", title: "Updated", previousTitle: "Original" };
+      return { ok: true, error: null };
+    });
+    host.remoteRpc = invoke;
+    await act(async () => { renderer = TestRenderer.create(screen(false, { host: "studio" })); });
+    layOut(2400);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
     const row = () => cards().find((node) => node.props.card.id === agent.id)!;
-    const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(800); }); };
-    await act(async () => { renderer = TestRenderer.create(view("studio", false)); });
-    layOut(phone ? 390 : 2400);
-    await settle();
-    expect(row().props.onFocusHost).toBeUndefined();
-    await act(async () => { renderer!.update(view("studio", true)); });
+    const detail = () => renderer!.root.findByType(TaskDetailCards).props;
+    await act(async () => row().props.onSelect(row().props.card));
+    expect(detail().card.host.id).toBe("studio");
+    expect(detail().markUnread).toBeTruthy();
+    act(() => detail().onMenu({ x: 100, y: 100 }));
+    const menu = hostsById("task-card-menu")[0]!;
+    expect(textOf(menu)).toContain("Automatically update title");
+    expect(textOf(menu)).toContain("Edit title");
+    act(() => menu.props.onClose?.());
+    delaySync = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(releaseSync).toBeDefined();
+    await act(async () => detail().markUnread.press(detail().card));
+    await act(async () => releaseSync!());
+    expect(invoke).toHaveBeenCalledWith("studio", "tasks.unread", { agentIds: [agent.id] });
+    expect(row().props.card.lane).toBe("review");
+    await act(async () => detail().markRead.press(detail().card));
+    expect(invoke).toHaveBeenCalledWith("studio", "tasks.read", expect.objectContaining({ agentIds: [agent.id] }));
+    expect(row().props.card.lane).toBe("done");
+    await act(async () => detail().titleUpdates.start(agent.id));
+    expect(invoke).toHaveBeenCalledWith("studio", "tasks.title-update", expect.objectContaining({ agentId: agent.id, action: "start", mode: "apply" }));
+    await act(async () => { detail().titleUpdates.finishReveal(agent.id); await detail().titleUpdates.undoTitle(agent.id); });
+    expect(invoke).toHaveBeenCalledWith("studio", "tasks.title-undo", expect.objectContaining({ agentId: agent.id, previousTitle: "Original" }));
+  });
+
+  it.each([false, true])("stops a remote turn from the card and details without a local CLI (compact: %s)", async (compact) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = compact ? "ios" : "web";
+    const workspace = makeWorkspace({ id: "remote-ws" });
+    const agent = makeAgent({ id: "shared-stop", workspaceId: workspace.id, status: "running", activeTurn: { turnId: "remote-turn", startedAt: at(2) } });
+    const fixture = { agents: [agent], workspaces: [workspace] };
+    host.liveTasks = createFakePaseo(fixture).paseo;
+    const other = createFakePaseo(fixture);
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const ref = other.paseo.agents.ref;
+    vi.spyOn(other.paseo.agents, "ref").mockImplementation((id) => Object.assign(ref(id), { cancel }));
+    setHostsApiForTests({
+      useHosts: () => [{ serverId: "host-1", label: "Local", status: "online" }, { serverId: "studio", label: "Studio", status: "online" }],
+      getPaseoClient: () => other.paseo,
+    });
+    await act(async () => { renderer = TestRenderer.create(screen(compact, { host: "studio" })); });
+    layOut(compact ? 390 : 2400);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    const row = () => cards().find((node) => node.props.card.id === agent.id)!;
     const card = row().props.card;
-    const focus = row().props.onFocusHost;
     expect(card.host.id).toBe("studio");
-    if (phone) {
-      const alert = vi.mocked(Alert.alert);
-      act(() => focus(card));
-      expect(openAgent).not.toHaveBeenCalled();
-      const [title, message, buttons] = alert.mock.calls.at(-1)!;
-      expect(title).toContain("Studio");
-      expect(message).toContain("project and label");
-      expect(buttons![0]).toMatchObject({ style: "cancel" });
-      act(() => { buttons![1]!.onPress!(); });
-      expect(openAgent.mock.calls).toEqual([[{ agentId: agent.id, serverId: "studio", focusHost: true }]]);
-      return;
+    expect(card.stoppable).toBe(true);
+    await act(async () => row().props.onSelect(card));
+    const detail = () => renderer!.root.findByType(TaskDetailCards).props.stop;
+    expect(detail().phase).toBe("idle");
+    if (compact) expect(renderer!.root.findByType(DetailActionBar).props.stop).toBeTruthy();
+    if (compact) {
+      await act(async () => renderer!.root.findByType(DetailActionBar).props.stop.onPress());
+      expect(cancel).not.toHaveBeenCalled();
+      const buttons = vi.mocked(Alert.alert).mock.calls.at(-1)![2]!;
+      await act(async () => { buttons[1]!.onPress!(); });
+    } else {
+      await act(async () => row().props.onRemoteStop(card));
+      expect(cancel).not.toHaveBeenCalled();
+      expect(detail().phase).toBe("confirming");
+      expect(row().props.stopPhase).toBe("confirming");
+      await act(async () => detail().onPress());
     }
-    const ask = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-    vi.stubGlobal("paseoDesktop", { dialog: { ask } });
-    try {
-      await act(async () => { focus(card); });
-      expect(ask).toHaveBeenCalledWith(expect.stringContaining("project and label"), expect.objectContaining({ title: expect.stringContaining("Studio") }));
-      expect(openAgent).not.toHaveBeenCalled();
-      await act(async () => { focus(card); });
-      expect(openAgent.mock.calls).toEqual([[{ agentId: agent.id, serverId: "studio", focusHost: true }]]);
-      let finish!: (value: boolean) => void;
-      ask.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
-      act(() => focus(card));
-      await act(async () => { renderer!.update(view("host-1", true)); });
-      await settle();
-      expect(row().props.card.host).toBeUndefined();
-      await act(async () => { finish(true); });
-      expect(openAgent).toHaveBeenCalledOnce();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it("unarchives the pressed host's copy, even when the board's own CLI is unavailable", async () => {

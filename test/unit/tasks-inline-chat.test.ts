@@ -75,7 +75,13 @@ describe("inline chat", () => {
 
   it.each(["button", "select", '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="link"]', '[role="textbox"]'])(
     "leaves Backspace and modal Escape to a focused %s in phone chat", (control) => {
-      const target = { closest: (selector: string) => selector === '[data-testid="detail-chat"]' || selector.split(/,\s*/).includes(control) ? {} : null };
+      const container = { contains: (node: unknown): boolean => node === target };
+      const target = {
+        closest(selector: string): object | null {
+          if (selector === '[data-testid="detail-chat"]') return container;
+          return selector.split(/,\s*/).includes(control) ? target : null;
+        },
+      };
       vi.stubGlobal("document", { activeElement: target });
       const event = { key: "Backspace", target, nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn() };
       act(() => modal().onKeyDown(event));

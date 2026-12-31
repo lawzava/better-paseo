@@ -5,12 +5,13 @@ import type { PaseoApi } from "@getpaseo/client";
 import { LANE_ORDER, type LaneId, type LaneModel, type TaskCard, type TaskHost } from "../../client/tasks/model";
 import { sampleCards } from "../../client/tasks/sample-cards";
 import { linearBadge, linearConfig } from "../../client/tasks/linear";
-import { laneCompare, ownerApi, routeAgentsApi, setLastTurnLoader, useHostsTasks, useTasks, type CountScope, type SidebarCounts, type TasksHandle, type TasksOptions } from "../../client/tasks/data";
-import { setHostsApiForTests, useAllHostsBoard, useAllHostsCounts, type AllHostsBoard, type ConfiguredHost } from "../../client/tasks/board/all-hosts";
+import { holdTasks, releaseTasksHolds, laneCompare, ownerApi, routeAgentsApi, setLastTurnLoader, useHostsTasks, useTasks, type CountScope, type SidebarCounts, type TasksHandle, type TasksOptions } from "../../client/tasks/data";
+import { canCreateTask, setHostsApiForTests, useAllHostsBoard, useAllHostsCounts, type AllHostsBoard, type ConfiguredHost } from "../../client/tasks/board/all-hosts";
+import { canWriteBoard, setBoardAccess } from "../../client/tasks/board/access";
 import { resetHostBadgesForTests, setRegistryReaderForTests } from "../../client/tasks/board/host-badges";
 import { useSearchHistory } from "../../client/tasks/board/search-history";
 import { remoteApi } from "../../client/tasks/data/remote-api";
-import { cardApi } from "../../client/tasks/data/route-owner";
+import { cardApi, setHostApi } from "../../client/tasks/data/route-owner";
 import { createFakePaseo, makeAgent, makeWorkspace } from "./helpers/fake-paseo";
 import "./helpers/quiet-renderer";
 import { projectViewKey, type ProjectIconLocation } from "../../client/tasks/cards/project-icon";
@@ -67,6 +68,19 @@ describe("tagHost", () => {
     // A host that went offline is a new host object: the card is drawn again.
     const offline = { ...STUDIO, online: false };
     expect(tagHost(card, offline)).not.toBe(tagged);
+  });
+
+  it("allows only an online writable host with cancel to stop a remote turn", () => {
+    const card = sampleCards(NOW).find((candidate) => candidate.id === "sample-running")!;
+    const legacy = { ...STUDIO };
+    setHostApi(legacy, remoteApi(createFakePaseo({ agents: [] }).paseo));
+    expect(tagHost(card, legacy).stoppable).toBe(false);
+    const api = remoteApi({ agents: { ref: () => ({ cancel: vi.fn() }) } } as unknown as PaseoApi);
+    for (const host of [{ ...STUDIO }, { ...STUDIO, online: false }, { ...STUDIO, writable: false }]) {
+      setHostApi(host, api);
+      expect(tagHost(card, host).stoppable).toBe(host.online && host.writable !== false);
+      expect(tagHost({ ...card, stoppable: false }, host).stoppable).toBe(false);
+    }
   });
 
   it("takes Stop and Mark read off another host's card, and keeps them on the board's own", () => {
@@ -686,24 +700,30 @@ describe("useAllHostsBoard", () => {
   const agent = (id: string) => makeAgent({ id, workspaceId: "ws", status: "running", lastUserMessageAt: recent(1_000), updatedAt: recent(1_000), activeTurn: { turnId: "t", startedAt: recent(1_000) } } as never);
   const space = () => makeWorkspace({ id: "ws", projectId: "project-id", projectDisplayName: "Project", name: "project" });
 
-  async function mount(on: boolean) {
+  async function mount(on: boolean, access?: { status(): Promise<unknown> }, extra?: PaseoApi, linger?: (api: PaseoApi) => void) {
     const own = createFakePaseo({ agents: [agent("own-1")], workspaces: [space()] });
     const remote = createFakePaseo({ agents: [agent("studio-1")], workspaces: [space()] });
+    const remoteRef = vi.spyOn(remote.paseo.agents, "ref");
+    if (access) Object.assign(remote.paseo, { access });
+    const extraHost = { serverId: "extra", label: "Extra", status: "online" };
     const hosts = [
       { serverId: "own", label: "This Mac", status: "online" },
       { serverId: "studio", label: "Studio", status: "online" },
     ];
+    if (extra) hosts.push(extraHost);
+    let disconnected = false;
     setHostsApiForTests({
       useHosts: () => hosts,
       getPaseoClient: (serverId) => {
-        if (serverId !== "studio" || hosts[1]!.status !== "online") throw new Error(`Paseo host is disconnected: ${serverId}`);
+        if (serverId === "extra" && extra) return extra;
+        if (disconnected || serverId !== "studio" || hosts[1]!.status !== "online") throw new Error(`Paseo host is disconnected: ${serverId}`);
         return remote.paseo;
       },
     });
     let current!: AllHostsBoard;
     function Probe(props: { on: boolean }) {
       const tasks = useTasks(own.paseo, OPTIONS);
-      current = useAllHostsBoard({ id: "own", label: "This Mac" }, own.paseo, tasks, OPTIONS, props.on ? null : { own: true, remote: [] });
+      current = useAllHostsBoard({ id: "own", label: "This Mac" }, own.paseo, tasks, OPTIONS, props.on ? null : { own: true, remote: [] }, linger);
       return null;
     }
     let renderer!: TestRenderer.ReactTestRenderer;
@@ -722,12 +742,289 @@ describe("useAllHostsBoard", () => {
     return {
       own,
       remote,
+      remoteRef,
       get current() { return current; },
       settle,
+      connection: hosts[1]!, extraHost,
+      disconnect: () => { disconnected = true; },
+      async secondBoard() {
+        let second!: TestRenderer.ReactTestRenderer;
+        await act(async () => { second = TestRenderer.create(React.createElement(Probe, { on })); });
+        return () => act(() => second.unmount());
+      },
       set: (next: boolean) => act(async () => renderer.update(React.createElement(Probe, { on: next }))),
       unmount: () => act(() => renderer.unmount()),
     };
   }
+
+  it.each(["pending", "read", "revoked", "replaced"])("does not bypass the selected host's %s access with a second Quick task probe", async (state) => {
+    const writer = { currentAccount: { id: "writer", permissions: ["workspace.read", "workspace.write"] } };
+    const status = vi.fn(async (): Promise<unknown> => writer).mockImplementationOnce(async () => {
+      if (state === "pending") return new Promise(() => {});
+      if (state === "revoked") return { currentAccount: { id: "writer", permissions: [] } };
+      if (state === "read") return { currentAccount: { id: "writer", permissions: ["workspace.read"] } };
+      return { currentAccount: { ...writer.currentAccount, id: "previous" } };
+    });
+    const mounted = await mount(true, { status });
+    try {
+      expect(await canCreateTask(mounted.remote.paseo)).toBe(false);
+    } finally {
+      mounted.unmount();
+      setHostsApiForTests(null);
+    }
+  });
+
+  it.each(["owner", "read"] as const)("follows the target host's write access on the %s board and after reconnect", async (role) => {
+    setBoardAccess(role);
+    let writable = role === "read";
+    const status = vi.fn(async () => ({ currentAccount: { id: "test", permissions: writable ? ["workspace.read", "workspace.write"] : ["workspace.read"] } }));
+    const mounted = await mount(true, { status });
+    const remote = () => mounted.current.tasks.byId.get("studio-1")!.host;
+    try {
+      expect(canWriteBoard(remote())).toBe(writable);
+      expect(canWriteBoard()).toBe(!writable);
+      mounted.connection.status = "offline";
+      await mounted.set(true);
+      expect(remote()).toMatchObject({ online: false, writable: false });
+      writable = !writable;
+      mounted.connection.status = "online";
+      await mounted.set(true);
+      await mounted.settle();
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(canWriteBoard(remote())).toBe(writable);
+    } finally {
+      await mounted.unmount();
+      setHostsApiForTests(null);
+      setBoardAccess("owner");
+    }
+  });
+
+  it("hides an unverified reconnect but keeps its last read-only view if the same connection drops mid-probe", async () => {
+    const status = vi.fn(async () => ({ currentAccount: { id: "one", permissions: ["workspace.read"] } }));
+    const mounted = await mount(true, { status }, undefined, (api) => holdTasks(api, "linger", 30_000));
+    const card = () => mounted.current.tasks.byId.get("studio-1");
+    try {
+      mounted.connection.status = "offline";
+      await mounted.set(true);
+      expect(card()?.host).toMatchObject({ online: false, writable: false });
+      status.mockReturnValueOnce(new Promise(() => {}));
+      mounted.connection.status = "online";
+      await mounted.set(true);
+      expect(card()).toBeUndefined();
+      mounted.connection.status = "offline";
+      await mounted.set(true);
+      expect(card()?.host).toMatchObject({ online: false, writable: false });
+      status.mockResolvedValueOnce({ currentAccount: { id: "two", permissions: [] } });
+      mounted.connection.status = "online";
+      await mounted.set(true);
+      await mounted.settle();
+      mounted.connection.status = "offline";
+      await mounted.set(true);
+      expect(card()).toBeUndefined();
+    } finally {
+      await mounted.unmount();
+      releaseTasksHolds();
+      setHostsApiForTests(null);
+    }
+  });
+
+  it.each(["DAEMON_CONNECTION_LOST", "DAEMON_REQUEST_TIMEOUT", "disconnected", "access_denied", "DAEMON_IDENTITY_MISMATCH"])(
+    "keeps offline access only on an interrupted reconnect (%s)", async (code) => {
+      const status = vi.fn(async () => ({ currentAccount: { id: "one", permissions: ["workspace.read"] } }));
+      const mounted = await mount(true, { status }, undefined, (api) => holdTasks(api, "linger", 30_000));
+      const card = () => mounted.current.tasks.byId.get("studio-1");
+      try {
+        mounted.connection.status = "offline";
+        await mounted.set(true);
+        const error = new Error("Paseo host is disconnected: studio");
+        status.mockRejectedValueOnce(code === "disconnected" ? error : Object.assign(error, { code }));
+        mounted.connection.status = "online";
+        await mounted.set(true);
+        await mounted.settle();
+        expect(card()).toBeUndefined();
+        mounted.connection.status = "offline";
+        await mounted.set(true);
+        if (code === "access_denied" || code === "DAEMON_IDENTITY_MISMATCH") expect(card()).toBeUndefined();
+        else expect(card()?.host).toMatchObject({ online: false, writable: false });
+      } finally {
+        await mounted.unmount();
+        releaseTasksHolds();
+        setHostsApiForTests(null);
+      }
+    },
+  );
+
+  it.each(["access_denied", "DAEMON_IDENTITY_MISMATCH", "no read", "new account", "superseded"])(
+    "applies an access result across a simultaneous disconnect (%s)", async (reason) => {
+      const granted = { currentAccount: { id: "one", permissions: ["workspace.read"] } };
+      const status = vi.fn(async () => granted);
+      const mounted = await mount(true, { status }, undefined, (api) => holdTasks(api, "linger", 30_000));
+      const card = () => mounted.current.tasks.byId.get("studio-1");
+      try {
+        mounted.connection.status = "offline";
+        await mounted.set(true);
+        let finish!: () => void;
+        status.mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finish = () => {
+            if (reason === "no read") resolve({ currentAccount: { id: "one", permissions: [] } });
+            else if (reason === "new account") resolve({ currentAccount: { id: "two", permissions: ["workspace.read"] } });
+            else reject(Object.assign(new Error(reason), { code: reason === "superseded" ? "access_denied" : reason }));
+          };
+        }));
+        mounted.connection.status = "online";
+        await mounted.set(true);
+        expect(card()).toBeUndefined();
+        if (reason === "DAEMON_IDENTITY_MISMATCH") mounted.disconnect();
+        else {
+          mounted.connection.status = "offline";
+          await mounted.set(true);
+          await mounted.settle();
+          expect(card()?.host?.online).toBe(false);
+        }
+        if (reason === "superseded") {
+          mounted.connection.status = "online";
+          await mounted.set(true);
+          await mounted.settle();
+          mounted.connection.status = "offline";
+          await mounted.set(true);
+        }
+        await act(async () => finish());
+        await mounted.settle();
+        if (reason === "superseded") expect(card()?.host?.online).toBe(false);
+        else {
+          expect(card()).toBeUndefined();
+          expect(mounted.remote.openSubscriptions()).toBe(0);
+        }
+      } finally {
+        await mounted.unmount();
+        releaseTasksHolds();
+        setHostsApiForTests(null);
+      }
+    },
+  );
+
+  it("uses only the offline view when borrowing fails before the host status changes", async () => {
+    const status = vi.fn(async () => ({ currentAccount: { id: "one", permissions: ["workspace.read", "workspace.write"] } }));
+    const mounted = await mount(true, { status });
+    try {
+      mounted.disconnect();
+      await mounted.set(true);
+      expect(mounted.current.tasks.byId.get("studio-1")?.host).toMatchObject({ online: false, writable: false });
+      expect(status).toHaveBeenCalledOnce();
+    } finally {
+      await mounted.unmount();
+      setHostsApiForTests(null);
+    }
+  });
+
+  it("retains a remote card and its access watch while another host disconnects", async () => {
+    const status = vi.fn(async () => ({ currentAccount: { id: "test", permissions: ["workspace.read"] } }));
+    const extra = createFakePaseo({ agents: [agent("extra-1")], workspaces: [space()] });
+    Object.assign(extra.paseo, { access: { status: async () => ({ currentAccount: { id: "other", permissions: ["workspace.read"] } }) } });
+    const mounted = await mount(true, { status }, extra.paseo);
+    try {
+      const first = mounted.current.tasks.byId.get("studio-1");
+      expect(first).toBeDefined();
+      mounted.extraHost.status = "offline";
+      await mounted.set(true);
+      await mounted.settle();
+      expect(status).toHaveBeenCalledOnce();
+      expect(mounted.current.tasks.byId.get("studio-1")).toBe(first);
+    } finally {
+      await mounted.unmount();
+      setHostsApiForTests(null);
+    }
+  });
+
+  it("releases lingering remote subscriptions with the last account observer", async () => {
+    const status = async () => ({ currentAccount: { id: "test", permissions: ["workspace.read"] } });
+    const mounted = await mount(true, { status }, undefined, (api) => holdTasks(api, "linger", 30_000));
+    try {
+      expect(mounted.remote.openSubscriptions()).toBeGreaterThan(0);
+      await mounted.unmount();
+      expect(mounted.remote.openSubscriptions()).toBe(0);
+    } finally {
+      releaseTasksHolds();
+      setHostsApiForTests(null);
+    }
+  });
+
+  it("shares one permission watch and stops after the last board unmounts", async () => {
+    const status = vi.fn(async () => ({ currentAccount: { id: "test", permissions: ["workspace.read"] } }));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const mounted = await mount(true, { status });
+    const release = await mounted.secondBoard();
+    const initial = status.mock.calls.length;
+    await release();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    await mounted.unmount();
+    await vi.advanceTimersByTimeAsync(15_000);
+    setHostsApiForTests(null);
+    vi.useRealTimers();
+    expect(initial).toBe(1);
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks the same borrowed connection again while it stays online", async () => {
+    const status = vi.fn(async () => ({ currentAccount: { id: "test", permissions: ["workspace.read"] } }));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const mounted = await mount(true, { status });
+    try {
+      const remote = () => mounted.current.tasks.byId.get("studio-1")!.host;
+      expect(canWriteBoard(remote())).toBe(false);
+      status.mockResolvedValue({ currentAccount: { id: "test", permissions: ["workspace.read", "workspace.write"] } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(canWriteBoard(remote())).toBe(true);
+      status.mockResolvedValue({ currentAccount: { id: "test", permissions: ["workspace.read"] } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(canWriteBoard(remote())).toBe(false);
+    } finally {
+      await mounted.unmount();
+      setHostsApiForTests(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it("removes a remote from the board on read revocation and reloads on a new grant", async () => {
+    const status = vi.fn(async () => ({ currentAccount: { id: "test", permissions: ["workspace.read"] } }));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const mounted = await mount(true, { status }, undefined, (api) => holdTasks(api, "linger", 30_000));
+    try {
+      const visible = () => mounted.current.tasks.byId.has("studio-1");
+      expect(visible()).toBe(true);
+      status.mockResolvedValue({ currentAccount: { id: "test", permissions: ["daemon.read"] } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      await mounted.settle();
+      expect(visible()).toBe(false);
+      expect(mounted.remote.openSubscriptions()).toBe(0);
+      mounted.connection.status = "offline";
+      await mounted.set(true);
+      expect(visible()).toBe(false);
+      mounted.connection.status = "online";
+      await mounted.set(true);
+      status.mockResolvedValue({ currentAccount: { id: "test", permissions: ["workspace.read"] } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      await mounted.settle();
+      expect(visible()).toBe(true);
+    } finally {
+      await mounted.unmount();
+      releaseTasksHolds();
+      setHostsApiForTests(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["unsupported_capability", "access_denied"])("only treats explicit legacy status as pre-account access (%s)", async (code) => {
+    const mounted = await mount(true, { status: async () => { throw Object.assign(new Error(code), { code }); } });
+    try {
+      const card = mounted.current.tasks.byId.get("studio-1");
+      if (code === "access_denied") expect(card).toBeUndefined();
+      else expect(canWriteBoard(card!.host)).toBe(true);
+    } finally {
+      await mounted.unmount();
+      setHostsApiForTests(null);
+    }
+  });
 
   it("leaves the board's own handle and API alone while off", async () => {
     const mounted = await mount(false);
@@ -759,7 +1056,7 @@ describe("useAllHostsBoard", () => {
       const asked = lastTurns.mock.calls.flatMap((call) => (call as unknown as [string[]])[0]);
       expect(asked).not.toContain("studio-1");
       // An action on a card reaches the host that runs it.
-      const remoteRef = vi.spyOn(mounted.remote.paseo.agents, "ref");
+      const remoteRef = mounted.remoteRef.mockClear();
       const ownRef = vi.spyOn(mounted.own.paseo.agents, "ref");
       mounted.current.paseo.agents.ref("studio-1");
       mounted.current.paseo.agents.ref("own-1");
@@ -951,6 +1248,7 @@ describe("useAllHostsBoard over time", () => {
     const studio = createFakePaseo({ agents: [agent("studio-1")], workspaces: [space()] });
     let studioNow = studio;
     const laptop = createFakePaseo({ agents: [agent("laptop-1")], workspaces: [space()] });
+    const studioRef = vi.spyOn(studio.paseo.agents, "ref");
     setHostsApiForTests({
       useHosts: () => [
         { serverId: "own", label: "This Mac", status: "online" },
@@ -976,7 +1274,7 @@ describe("useAllHostsBoard over time", () => {
       await settle();
       expect([...current.tasks.byId.keys()].sort()).toEqual(["laptop-1", "own-1"]);
       expect(current.paseo).not.toBe(first.paseo);
-      const studioRef = vi.spyOn(studio.paseo.agents, "ref");
+      studioRef.mockClear();
       const ownRef = vi.spyOn(own.paseo.agents, "ref");
       first.paseo.agents.ref("studio-1");
       expect(studioRef).toHaveBeenCalledWith("studio-1");
@@ -1004,6 +1302,7 @@ describe("useAllHostsBoard over time", () => {
   it("keeps a read under way on the host it started on when the own host joins the board", async () => {
     const own = createFakePaseo({ agents: [agent("shared")], workspaces: [space()] });
     const studio = createFakePaseo({ agents: [agent("shared")], workspaces: [space()] });
+    const studioRef = vi.spyOn(studio.paseo.agents, "ref");
     setHostsApiForTests({ useHosts: () => [{ serverId: "own", label: "This Mac", status: "online" }, { serverId: "studio", label: "Studio", status: "online" }], getPaseoClient: () => studio.paseo });
     let current!: AllHostsBoard;
     function Probe(props: { own: boolean }) {
@@ -1020,7 +1319,7 @@ describe("useAllHostsBoard over time", () => {
       await act(async () => { renderer.update(React.createElement(Probe, { own: true })); });
       await settle();
       expect(current.tasks.byId.get("shared")!.host!.id).toBe("own");
-      const studioRef = vi.spyOn(studio.paseo.agents, "ref");
+      studioRef.mockClear();
       const ownRef = vi.spyOn(own.paseo.agents, "ref");
       first.paseo.agents.ref("shared");
       expect(studioRef).toHaveBeenCalledWith("shared");
@@ -1256,6 +1555,7 @@ describe("useAllHostsBoard and the cards it draws", () => {
     const own = createFakePaseo({ agents: [agent("own-1")], workspaces: [space()] });
     const remote = createFakePaseo({ agents: [agent("studio-1")], workspaces: [space()] });
     let studio = { serverId: "studio", label: "Studio", status: "online" };
+    const remoteRef = vi.spyOn(remote.paseo.agents, "ref");
     setHostsApiForTests({
       useHosts: () => [{ serverId: "own", label: "This Mac", status: "online" }, studio],
       getPaseoClient: (serverId) => {
@@ -1288,7 +1588,7 @@ describe("useAllHostsBoard and the cards it draws", () => {
       expect(back).not.toBe(away);
       expect(current.paseo).toBe(board);
       // Still that host's daemon.
-      const remoteRef = vi.spyOn(remote.paseo.agents, "ref");
+      remoteRef.mockClear();
       back.agents.ref("studio-1");
       expect(remoteRef).toHaveBeenCalledWith("studio-1");
       // A card of the board's own host reads the board's own API, not the router.
@@ -1957,6 +2257,53 @@ describe("useAllHostsCounts", () => {
       await act(() => renderer.unmount());
       setHostsApiForTests(null);
     }
+  });
+
+  it("retains completed cards while offline across a quick board reopen with only sidebar counts", async () => {
+    const own = createFakePaseo();
+    const now = new Date().toISOString();
+    const done = makeAgent({ id: "done", workspaceId: "ws", status: "idle", updatedAt: now, lastUserMessageAt: now });
+    const remote = createFakePaseo({ agents: [done], workspaces: [space()] });
+    Object.assign(remote.paseo, { access: { status: async () => ({ currentAccount: { id: "test", permissions: ["workspace.read"] } }) } });
+    let online = true;
+    setHostsApiForTests({
+      useHosts: () => [{ serverId: "studio", label: "Studio", status: online ? "online" : "offline" }],
+      getPaseoClient: () => remote.paseo,
+    });
+    const options: TasksOptions = { doneWindow: "all", includeDone: true };
+    const scope: CountScope = { filters: { query: "", workspaceIds: [], providers: [], labels: [], hideSubtasks: true, hosts: null } };
+    const linger = (api: PaseoApi) => holdTasks(api, "linger", 30_000);
+    let board!: AllHostsBoard;
+    function Sidebar() {
+      useAllHostsCounts({ id: "own", label: "Local" }, own.paseo, false, scope);
+      return null;
+    }
+    function Board() {
+      const tasks = useTasks(own.paseo, options);
+      board = useAllHostsBoard({ id: "own", label: "Local" }, own.paseo, tasks, options, null, linger);
+      return null;
+    }
+    const view = (open: boolean) => React.createElement(React.Fragment, null, React.createElement(Sidebar), open && React.createElement(Board));
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => { renderer = TestRenderer.create(view(true)); });
+    await settle();
+    let remaining: number;
+    try {
+      expect(board.tasks.byId.get("done")?.lane).toBe("done");
+      online = false;
+      await act(async () => { renderer.update(view(true)); });
+      const release = remote.holdSnapshotAnswers();
+      await act(async () => { renderer.update(view(false)); });
+      await act(async () => { renderer.update(view(true)); });
+      expect(board.tasks.byId.get("done")?.host).toMatchObject({ online: false, writable: false });
+      release();
+    } finally {
+      await act(async () => { renderer.unmount(); });
+      remaining = remote.openSubscriptions();
+      releaseTasksHolds();
+      setHostsApiForTests(null);
+    }
+    expect(remaining).toBe(0);
   });
 
   it("shares an offline remote connection between mounted sidebar and newly mounted board, and forgets on removal", async () => {

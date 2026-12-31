@@ -6,7 +6,8 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { Modal, SettingsSelect, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { pluginRoot } from "../../components/focus-ring";
 import { HOST_FONT as F, TaskText as Text } from "../typography";
-import { onlineTaskClient, useConfiguredHosts } from "./all-hosts";
+import { canCreateTask, onlineTaskClient, useConfiguredHosts } from "./all-hosts";
+import { canWriteBoard } from "./access";
 import type { BoardController } from "./use-board";
 
 type Option = { value: string; label: string };
@@ -88,7 +89,7 @@ export function QuickTask({ board, theme, close }: { board: BoardController; the
   const resolve = () => {
     // Hiding the pane or tab does not disconnect its host or cancel a create.
     const client = onlineTaskClient(hosts, host);
-    if (host !== board.hostId && client === own) return;
+    if (host === board.hostId ? !canWriteBoard() : client === own) return;
     return client;
   };
   const api = resolve();
@@ -144,6 +145,8 @@ export function QuickTask({ board, theme, close }: { board: BoardController; the
       const [currentProjects, currentProviders, currentWorkspaces] = await Promise.all([
         projectsFor(api), providersFor(api, cwd), fresh ? [] : workspacesFor(api, draft.project),
       ]);
+      if (locked.current !== request || !latest.current) return;
+      if (latest.current.resolve() !== api || !(await canCreateTask(api))) throw new Error("Access changed");
       if (locked.current !== request || !latest.current) return;
       const target = currentProjects.find((p) => p.projectId === draft.project && p.projectRootPath === project.projectRootPath);
       const existing = currentWorkspaces.find((w) => w.id === draft.workspace && w.workspaceDirectory === cwd);

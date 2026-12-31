@@ -262,6 +262,7 @@ export interface TaskCard {
   usage: TaskUsage | null;
   /** `lastError`, or "Stopped manually" after a stop from the board; review and done lanes only. */
   error: string | null;
+  errorProvider?: "claude";
   /** Latest known turn or provider-subagent failure, in epoch milliseconds. */
   errorOccurredAt?: number;
   /** Stopped from the board and not run since: drawn with the solid stop square. */
@@ -325,8 +326,12 @@ export interface TaskHost {
   /** Paseo's server id for the host. */
   id: string;
   label: string;
-  /** The board's own host: its plugin server keeps the marks, stops and titles. */
+  /** Whether this is the host that opened the board. */
   local: boolean;
+  /** The borrowed host's workspace.write permission. Pre-account hosts omit it. */
+  writable?: boolean;
+  /** The target installation reports whether it can acknowledge agent attention. */
+  pluginRead?: boolean;
   /** False while the host is not connected: its cards stay as last read. */
   online: boolean;
   activeConnection?: TaskHostConnection;
@@ -350,22 +355,14 @@ export interface TaskHostBadge {
   display: "name" | "icon" | "hidden";
 }
 
-/**
- * Another host's card on the all-hosts board. Stop, read marks, renames
- * and titles go through this plugin's server, which only knows its
- * own host: such a card offers none of them.
- */
+/** Whether this task belongs to another host on the board. */
 export function remoteCard(card: { host?: TaskHost }): boolean {
   return card.host !== undefined && !card.host.local;
 }
 
 /** A provider child ID is local to its parent and may be reused on retry. */
 export function readKey(card: TaskCard): string {
-  return card.subagent ? subagentReadKey(card.parent!.id, { id: card.id, updatedAt: card.timing.updatedAt }) : card.id;
-}
-
-export function canFocusHost(card: TaskCard): card is TaskCard & { host: TaskHost } {
-  return !!card.host?.online && !card.host.local && !card.parent && !card.subagent && !card.archived;
+  return card.subagent ? subagentReadKey(card.parent!.id, { id: card.id, updatedAt: card.timing.updatedAt }) : taskKey(card);
 }
 
 /**
@@ -405,11 +402,14 @@ export function taskKeyOn(agentId: string, host: string | null): string {
  * is only unique per parent agent).
  */
 export function searchMessageKey(card: { id: string; host?: TaskHost; subagent?: unknown; parent?: { id: string } | null }): string {
-  const base = taskKey(card);
-  if (!card.subagent) return base;
-  return `${base}\u0000sub\u0000${card.parent?.id ?? ""}`;
+  return searchMessageKeyOn(card.id, hostKeyOf(card), card.subagent ? card.parent?.id ?? "" : null);
 }
 
+/** The same card identity when a selection outlives the card object. */
+export function searchMessageKeyOn(id: string, host: string | null, subagentParentId?: string | null): string {
+  const base = taskKeyOn(id, host);
+  return subagentParentId == null ? base : `${base}\u0000sub\u0000${subagentParentId}`;
+}
 
 /** Whether two cards (or a card and a question opened on one) are on the same host: the board's own, or the same other one. */
 export function sameHost(a: { host?: TaskHost }, b: { host?: TaskHost }): boolean {

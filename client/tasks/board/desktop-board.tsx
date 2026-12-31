@@ -5,11 +5,12 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { TaskText as Text, HOST_FONT as F, HOST_LINE, laneTitle, TasksTypography, TasksTypographyScale, useTasksFontScale, taskControlHeight } from "../typography";
 import { StatusIcon, taskTokens, type CardCallbacks } from "../cards";
-import { LANE_ORDER, LANE_STATUS, hostKeyOf, isHistoryLane, openOnHost, searchMessageKey, taskKey, taskKeyOn, type LaneId, type LaneModel, type TaskCard, type TaskHost } from "../model";
+import { LANE_ORDER, LANE_STATUS, hostKeyOf, isHistoryLane, openOnHost, searchMessageKey, searchMessageKeyOn, taskKey, type LaneId, type LaneModel, type TaskCard, type TaskHost } from "../model";
 
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { holdHostGestures } from "../../ui/hold-host-gestures";
 import { HAIRLINE, MOTION, PANEL_RADIUS, boardPalette } from "./board-style";
+import { BoardReleaseNotice } from "./release-notice";
 import { BoardEmptyState } from "./empty-state";
 import { LANE_EMPTY_ICON } from "./strings";
 import { LANE_SCROLLBAR_WIDTH, laneScrollProps, useLaneScrollbar } from "./lane-scrollbar";
@@ -28,7 +29,7 @@ import { BoardNavigationHandlers, hostOwnsNavigation, isBoardMoveKey, useBoardNa
 import { menuChrome } from "../../ui/menu/menu-model";
 import { DetailsSidebar } from "./details-sidebar";
 import { selectedCard, selectionReady, useSelectionGone } from "./selected-card";
-import { chatRequest, isChatControl, useDetailChat } from "../cards/detail-chat";
+import { chatRequest, isChatControl, isChatEditor, useDetailChat } from "../cards/detail-chat";
 import { QuickTask } from "./quick-task";
 import { SidebarFileBleed } from "../../details/file-preview";
 import { BoardTips, tipProps } from "../cards/card-hints";
@@ -88,12 +89,6 @@ const SKELETON_PAD = Platform.OS === "web" ? { paddingLeft: 8, paddingRight: 4 +
 /** True while the keyboard types into a text field. */
 function isTyping(active: HTMLElement | null): boolean {
   return !!active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable);
-}
-
-/** Escape still blurs the composer, but an input can also be a checkbox or radio. */
-function isChatEditor(active: HTMLElement | null): boolean {
-  if (active?.tagName !== "INPUT") return isTyping(active);
-  return ["text", "search", "email", "tel", "url", "password"].includes((active as HTMLInputElement).type || "text");
 }
 
 /** The band an overlay scrollbar (macOS's, the board row's thin one) covers at a scroller's edge. */
@@ -588,7 +583,7 @@ export function DesktopBoard(props: {
     }
     if (result.effect === "cancel") {
       for (const id of LANE_ORDER) {
-        for (const card of now.board.lanes[id].cards) if (now.board.stop.phase(card.id) === "confirming") now.board.stop.cancel(card.id);
+        for (const card of now.board.lanes[id].cards) if (now.board.stop.phase(taskKey(card)) === "confirming") now.board.stop.cancel(taskKey(card));
       }
     }
     return true;
@@ -742,7 +737,7 @@ export function DesktopBoard(props: {
       if (root?.querySelector?.('[data-testid="task-card-menu"]')) return;
       const active = document.activeElement as HTMLElement | null;
       const disarmed = latest.current.board.stop.cancelAll();
-      if (isChatControl(active) && !isChatEditor(active)) return;
+      if (active && isChatControl(active) && !isChatEditor(active)) return;
       const inBoard = !!active && !!root && root.contains(active);
       if (inBoard && latest.current.searchExpanded) {
         setSearchOpen(false);
@@ -952,7 +947,7 @@ export function DesktopBoard(props: {
                       callbacks={callbacks}
                       theme={theme}
                       focusIndex={focus?.lane === id ? focus.index : null}
-                      currentId={open && selectedLane === id && selection.id !== null ? (selection.subagentParentId != null ? `${taskKeyOn(selection.id, selection.host ?? null)}\u0000sub\u0000${selection.subagentParentId}` : taskKeyOn(selection.id, selection.host ?? null)) : null}
+                      currentId={open && selectedLane === id && selection.id !== null ? searchMessageKeyOn(selection.id, selection.host ?? null, selection.subagentParentId) : null}
                       listRef={publishList[id]}
                       breathing={breathing}
                       room={laneRoom}
@@ -1019,6 +1014,9 @@ export function DesktopBoard(props: {
         />
       ) : null}
       {touch ? <BoardNoticeBanner notice={live.notice} theme={theme} onDismiss={live.dismissNotice} testID="tablet-board-notice" bottom={16 + (sheetRoom > 0 ? sheetRoom : hostBottomInset)} /> : null}
+      {!touch && live.visible && !menu && !filtersOpen && !floating && !(open && selection.id !== null) ? (
+        <BoardReleaseNotice key={hostId} hostId={hostId} language={live.language} colors={colors} />
+      ) : null}
       <BoardTips root={rootRef} theme={theme} color={colors.foreground} />
     </View>
   );

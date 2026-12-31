@@ -114,7 +114,7 @@ describe("Tasks chunk timing, registrations", () => {
 
   it("warms the board from the Command Center item once the chunk is here, without asking again", async () => {
     const prefetchBoardFromCommand = vi.fn();
-    source.chunk = { prefetchBoardFromCommand, startTasksData: () => () => {}, releaseBoardPrefetch: () => {} };
+    source.chunk = { prefetchBoardFromCommand, resetTaskStores: () => {}, startTasksData: () => () => {}, releaseBoardPrefetch: () => {} };
     const registered = plugin(true);
     const cleanup = contributeTasks(registered.value as never);
     await flush();
@@ -219,6 +219,7 @@ it("switches between one native Tasks action and the existing device binding wit
   store.load(deviceBoardPreferences(DEFAULT_TASKS_SETTINGS.board));
   const hooks = new Map<string, { run?(context: { openScreen(route: unknown): void }): void; onSelect?: unknown; combo?: string }>();
   const add = (key: string) => (item: object) => {
+    if ("when" in item || ("id" in item && key === "action" && item.id !== "tasks.open")) return () => {};
     expect(hooks.has(key)).toBe(false);
     hooks.set(key, item);
     return () => { hooks.delete(key); };

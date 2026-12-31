@@ -4,6 +4,7 @@ import TestRenderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./helpers/quiet-renderer";
 import { useArchiveControl, type ArchiveControl } from "../../client/tasks/actions";
+import { setBoardAccess } from "../../client/tasks/board/access";
 
 const ui = vi.hoisted(() => ({
   platform: { OS: "web" }, alert: vi.fn(), confirm: vi.fn(), error: vi.fn(), show: vi.fn(), inspect: vi.fn(),
@@ -68,12 +69,28 @@ beforeEach(async () => {
   await act(async () => { renderer = TestRenderer.create(React.createElement(Probe, { hostId: "local" })); });
 });
 afterEach(async () => {
+  setBoardAccess("owner");
   await act(async () => renderer.unmount());
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe("last-agent workspace archive", () => {
+  it("archives the agent without workspace inspection or cleanup for collaborators", async () => {
+    setBoardAccess("write");
+    await press("parent");
+    expect(host.events).toEqual(["agent:parent"]);
+    expect(ui.error).not.toHaveBeenCalled();
+  });
+
+  it("rechecks ownership after consent before archiving the workspace", async () => {
+    ui.confirm.mockImplementationOnce(() => { setBoardAccess("write"); return true; });
+    await press("parent");
+    expect(ui.confirm).toHaveBeenCalledOnce();
+    expect(ui.inspect).toHaveBeenCalledOnce();
+    expect(host.workspace).not.toHaveBeenCalled();
+  });
+
   it("uses the archived snapshot and checks twice, with a separate non-force write after consent", async () => {
     await press("parent");
     expect(host.events).toEqual(["agent:parent", "refresh:parent", "list", "inspect", "confirm", "refresh:parent", "list", "inspect", "workspace:wks_a"]);

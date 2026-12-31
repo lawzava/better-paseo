@@ -1,3 +1,4 @@
+import { canWriteBoard, ownsBoard } from "./access";
 import { pluginRoot } from "../../components/focus-ring";
 import { SHEET_DETAIL_CARD_INSET, SHEET_EDGE, sheetIconRowInset } from "../../ui/tokens/sheet";
 import { PreferenceSyncSlot } from "../../state/preference-sync-slot";
@@ -6,7 +7,7 @@ import { SidebarFilePanel } from "../../details/file-preview";
 import { TranslationSettingsParentCloseContext } from "../../translation/navigation";
 import { UPDATE_INDICATOR_COLOR } from "../../ui/update-indicator";
 import { HoverControl } from "../hover-control";
-import React, { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import React, { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import {
   Animated,
   Platform,
@@ -29,14 +30,15 @@ import { ActionPressable } from "../cards/action-pressable";
 import { LANE_STATUS, hostKeyOf, isHistoryLane, readKey, remoteCard, searchMessageKey, taskKey, turnRunning, type TaskHost, type LaneId, type LaneModel, type TaskCard } from "../model";
 
 
-import { activeStopChildren } from "../actions/stop-targets";
+import { createFlag, type Flag } from "../../ui/flag";
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { holdHostGestures } from "../../ui/hold-host-gestures";
 import { findHostHorizontalScroll } from "../../ui/host-horizontal-scroll";
 import { HAIRLINE, MOTION, boardPalette } from "./board-style";
+import { cardActions } from "../actions/card-actions";
 import { selectedCard, selectionReady, useSelectionGone } from "./selected-card";
 import { BoardEmptyState } from "./empty-state";
-import { BoardNoticeBanner, CardCell, HoverPressable, NewCardsDot, NewCardsPill, RollingCount, RoundButton, LaneFilterHint, LoadMoreRow, SkeletonCard, WindowSegments, laneHue, useBreathing, useFreshIds } from "./board-parts";
+import { detailStop, BoardNoticeBanner, CardCell, HoverPressable, NewCardsDot, NewCardsPill, RollingCount, RoundButton, LaneFilterHint, LoadMoreRow, SkeletonCard, WindowSegments, laneHue, useBreathing, useFreshIds } from "./board-parts";
 import { liftStyle, surfaceLift } from "../cards/surface-lift";
 import { pillDirection, useSeenCards, useTrackNewCards, useUnseenCards, useUnseenLanes } from "./new-cards";
 import { LaneMotionLayer, LaneMotionProvider, scrollNode, useLaneCovered, useLaneMotion, useLaneTarget } from "./lane-motion";
@@ -282,11 +284,13 @@ export function PhoneBoard(props: {
       titleUpdates: base.titleUpdates,
       onSearchPromptRetry: base.onSearchPromptRetry,
       onOpen: base.onOpen ? guard(base.onOpen) : undefined,
-      onFocusHost: base.onFocusHost ? guard(base.onFocusHost) : undefined,
       onReveal: guard(base.onReveal),
       // Absent without the host's CLI: a guarded no-op would still draw Stop on every card.
       onStop: base.onStop ? guard(base.onStop) : undefined,
+      onRemoteStop: base.onRemoteStop ? guard(base.onRemoteStop) : undefined,
       onCancelStop: base.onCancelStop,
+      onRemoteRead: base.onRemoteRead ? guard(base.onRemoteRead) : undefined,
+      onRemoteUnread: base.onRemoteUnread ? guard(base.onRemoteUnread) : undefined,
       onRead: base.onRead ? guard(base.onRead) : undefined,
       onUnread: base.onUnread ? guard(base.onUnread) : undefined,
       onSubagentArchive: base.onSubagentArchive ? guard(base.onSubagentArchive) : undefined,
@@ -295,7 +299,7 @@ export function PhoneBoard(props: {
       onArchive: base.onArchive ? guard(base.onArchive) : undefined,
       onFilter: base.onFilter,
       filterState: base.filterState,
-      onPermission: guard(base.onPermission),
+      onPermission: base.onPermission ? guard(base.onPermission) : undefined,
       // A tap shows the details sheet; the card's arrow still opens the tab.
       onSelect: guard(base.onDetails),
       onLongPress: () => {
@@ -754,10 +758,9 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
     const next = delta < 0 ? props.previousId : props.nextId;
     if (next) props.onShow(next, delta < 0 ? props.previousHost : props.nextHost, delta < 0 ? props.previousSubagentParentId : props.nextSubagentParentId);
   };
-  // Another host's card: Stop and the marks go through this plugin's server, which does not know it.
   const local = !remoteCard(card);
-  const stopAvailable = local && !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
-  const stop = stopAvailable ? { phase: board.stop.phase(card.id), onPress: () => board.callbacks.onStop?.(card, { withChildren: !card.stoppable }) } : null;
+  const actions = cardActions(card, board.callbacks);
+  const stop = detailStop(board, card);
   const onPermission = (button: Parameters<NonNullable<typeof board.callbacks.onPermission>>[1]) => board.callbacks.onPermission?.(card, button);
   // Whether the card's content runs under the action bar: only the bar draws again when it changes.
   const noteEdge = useCallback((under: boolean) => props.edge.set({ headerUnderBar: under }), [props.edge]);
@@ -807,21 +810,21 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           onOpen={props.onOpen}
           stop={stop}
           questionDialog={board.questionDialog}
-          submitQuestions={board.submitQuestions}
+          submitQuestions={canWriteBoard(card.host) ? board.submitQuestions : undefined}
           permissionButtons={board.buttonsFor(card)}
           onPermission={onPermission}
           onJumpWithScroll={(id, offsets) => props.navigate({ type: "jump", id, offsets })}
-          titleUpdates={local && !card.subagent ? board.callbacks.titleUpdates : undefined}
+          titleUpdates={actions.titleUpdates}
           todo={todo}
           firstPrompt={firstPrompt}
           humanMessage={humanMessage}
           lastMessage={lastMessage}
           questionContext={questionContext}
           sessionTokens={sessionTokens}
-          unarchive={card.subagent ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)), press: () => board.subagentArchive.unarchive(card) } : null) : (board.unarchive.availableOn(card.host) ? board.unarchive : null)}
-          archive={card.subagent ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)) || board.read.pending(readKey(card)) || (board.unread?.pending(readKey(card)) ?? false), press: () => board.subagentArchive.archive(card) } : null) : board.archive}
-          markRead={local && board.read.available ? (card.subagent ? { pending: (key) => board.read.pending(key) || board.subagentArchive.pending(key), press: board.read.press } : board.read) : null}
-          markUnread={local ? (card.subagent && board.unread ? { pending: (key) => board.unread.pending(key) || board.subagentArchive.pending(key), press: board.unread.press } : board.unread ?? null) : null}
+          unarchive={card.subagent ? (local && ownsBoard() ? { pending: () => board.subagentArchive.pending(readKey(card)), press: () => board.subagentArchive.unarchive(card) } : null) : (board.unarchive.availableOn(card.host) ? board.unarchive : null)}
+          archive={card.subagent ? (local && ownsBoard() ? { pending: () => board.subagentArchive.pending(readKey(card)) || board.read.pending(readKey(card)) || (board.unread?.pending(readKey(card)) ?? false), press: () => board.subagentArchive.archive(card) } : null) : canWriteBoard(card.host) && board.callbacks.onArchive ? board.archive : null}
+          markRead={actions.onRead ? (card.subagent ? { pending: (key) => board.read.pending(key) || board.subagentArchive.pending(key), press: board.read.press } : board.read) : null}
+          markUnread={actions.onUnread ? (card.subagent && board.unread ? { pending: (key) => board.unread.pending(key) || board.subagentArchive.pending(key), press: board.unread.press } : board.unread ?? null) : null}
           onScrollEdge={noteEdge}
         />
         </TranslationSettingsParentCloseContext.Provider>
@@ -835,10 +838,9 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
 
 function DetailsSheetFooter(props: Pick<DetailsSheetBodyProps, "card" | "board" | "theme" | "onOpen" | "edge" | "chat">) {
   const { card, board, theme } = props;
-  // Another host's card: Stop and the marks go through this plugin's server, which does not know it.
   const local = !remoteCard(card);
-  const stopAvailable = local && !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
-  const stop = stopAvailable ? { phase: board.stop.phase(card.id), onPress: () => board.callbacks.onStop?.(card, { withChildren: !card.stoppable }) } : null;
+  const actions = cardActions(card, board.callbacks);
+  const stop = detailStop(board, card);
   const onPermission = (button: Parameters<NonNullable<typeof board.callbacks.onPermission>>[1]) => board.callbacks.onPermission?.(card, button);
   return <EdgeActionBar
         chrome={props.edge}
@@ -854,10 +856,10 @@ function DetailsSheetFooter(props: Pick<DetailsSheetBodyProps, "card" | "board" 
         stop={stop}
         permissionButtons={board.buttonsFor(card)}
         onPermission={onPermission}
-        unarchive={card.subagent ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)), press: () => board.subagentArchive.unarchive(card) } : null) : (board.unarchive.availableOn(card.host) ? board.unarchive : null)}
-        archive={card.subagent ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)) || board.read.pending(readKey(card)) || (board.unread?.pending(readKey(card)) ?? false), press: () => board.subagentArchive.archive(card) } : null) : board.archive}
-        markRead={local && board.read.available ? (card.subagent ? { pending: (key) => board.read.pending(key) || board.subagentArchive.pending(key), press: board.read.press } : board.read) : null}
-        markUnread={local ? (card.subagent && board.unread ? { pending: (key) => board.unread.pending(key) || board.subagentArchive.pending(key), press: board.unread.press } : board.unread ?? null) : null}
+        unarchive={card.subagent ? (local && ownsBoard() ? { pending: () => board.subagentArchive.pending(readKey(card)), press: () => board.subagentArchive.unarchive(card) } : null) : (board.unarchive.availableOn(card.host) ? board.unarchive : null)}
+        archive={card.subagent ? (local && ownsBoard() ? { pending: () => board.subagentArchive.pending(readKey(card)) || board.read.pending(readKey(card)) || (board.unread?.pending(readKey(card)) ?? false), press: () => board.subagentArchive.archive(card) } : null) : canWriteBoard(card.host) && board.callbacks.onArchive ? board.archive : null}
+        markRead={actions.onRead ? (card.subagent ? { pending: (key) => board.read.pending(key) || board.subagentArchive.pending(key), press: board.read.press } : board.read) : null}
+        markUnread={actions.onUnread ? (card.subagent && board.unread ? { pending: (key) => board.unread.pending(key) || board.subagentArchive.pending(key), press: board.unread.press } : board.unread ?? null) : null}
       />;
 }
 
@@ -1040,10 +1042,10 @@ const PhoneLane = memo(function PhoneLane(props: {
   const [restoring, setRestoring] = useState(() => Platform.OS === "ios" && initialOffset > 0);
   const restoreSent = useRef(false);
   const offset = useRef(initialOffset);
-  const [atBottom, setAtBottom] = useState(false);
+  const [atBottom] = useState(createFlag);
   const updateEdges = (y: number, height: number, viewport: number) => {
     offset.current = y;
-    setAtBottom(y + viewport >= height - 1);
+    atBottom.set(y + viewport >= height - 1);
   };
   const reduced = useReducedMotion();
   const colors = theme.colors;
@@ -1154,6 +1156,17 @@ const PhoneLane = memo(function PhoneLane(props: {
         if (restoring) setRestoring(false);
         updateEdges(contentOffset.y, contentSize.height, layoutMeasurement.height);
       }}
+      onScrollEndDrag={(event) => {
+        const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+        if (isNative()) rememberPhoneLaneOffset(board.hostId, lane.id, contentOffset.y);
+        updateEdges(contentOffset.y, contentSize.height, layoutMeasurement.height);
+      }}
+      onMomentumScrollEnd={(event) => {
+        const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+        if (isNative()) rememberPhoneLaneOffset(board.hostId, lane.id, contentOffset.y);
+        updateEdges(contentOffset.y, contentSize.height, layoutMeasurement.height);
+      }}
+      // VirtualizedList schedules its render window from the same events.
       scrollEventThrottle={16}
       refreshing={refreshing}
       refreshControl={Platform.OS === "android" ? (
@@ -1175,9 +1188,10 @@ const PhoneLane = memo(function PhoneLane(props: {
       renderItem={renderItem}
       ItemSeparatorComponent={Separator}
       contentContainerStyle={{ paddingTop: 12, paddingHorizontal: 12, paddingBottom: endSpace }}
-      initialNumToRender={6}
-      maxToRenderPerBatch={6}
-      windowSize={7}
+      initialNumToRender={props.active === false ? 4 : 6}
+      maxToRenderPerBatch={isNative() ? (props.active === false ? 2 : 3) : 6}
+      updateCellsBatchingPeriod={isNative() ? 30 : 50}
+      windowSize={isNative() && props.active === false ? 3 : 7}
       onScrollToIndexFailed={({ index, averageItemLength, highestMeasuredFrameIndex }) => {
         if (scrollTimer.current !== null) clearTimeout(scrollTimer.current);
         scrollTimer.current = null;
@@ -1251,15 +1265,26 @@ const PhoneLane = memo(function PhoneLane(props: {
     />
     {scrollActions ? (
       <View testID="phone-scroll-actions" style={{ position: "absolute", right: 12, bottom: SCROLL_ACTION.bottom + bottomInset }}>
-        {!atBottom ? <ActionPressable motion pressedScale={isNative() ? 1.1 : 1.03} testID="phone-scroll-bottom" accessibilityRole="button" accessibilityLabel={loadedEnd ? strings.scrollLoadedEnd : strings.scrollBottom} onPress={() => {
+        <ScrollBottomButton atBottom={atBottom} accessibilityLabel={loadedEnd ? strings.scrollLoadedEnd : strings.scrollBottom} colors={colors} onPress={() => {
           cancelScroll();
           if (count === 0) return;
           listRef.current?.scrollToOffset({ offset: Math.max(0, contentHeight.current + endSpace - viewportHeight), animated: !reduced });
-        }} style={{ width: SCROLL_ACTION.size, height: SCROLL_ACTION.size, borderRadius: SCROLL_ACTION.size / 2, borderWidth: HAIRLINE, borderColor: colors.border, backgroundColor: colors.surface0, alignItems: "center", justifyContent: "center", ...(Platform.OS === "web" ? { boxShadow: "0 3px 10px rgba(0, 0, 0, 0.2)" } : { elevation: 8, shadowColor: "#000", shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 4 } }) }}>
-          <Icon name="ArrowDownToLine" size={22} color={colors.foreground} />
-        </ActionPressable> : null}
+        }} />
       </View>
     ) : null}
     </View>
   );
 });
+
+/** Only the shortcut follows the bottom edge. Its list keeps its mounted cells. */
+function ScrollBottomButton({ atBottom, accessibilityLabel, colors, onPress }: {
+  atBottom: Flag;
+  accessibilityLabel: string;
+  colors: PluginTheme["colors"];
+  onPress(): void;
+}) {
+  if (useSyncExternalStore(atBottom.subscribe, atBottom.get, atBottom.get)) return null;
+  return <ActionPressable motion pressedScale={isNative() ? 1.1 : 1.03} testID="phone-scroll-bottom" accessibilityRole="button" accessibilityLabel={accessibilityLabel} onPress={onPress} style={{ width: SCROLL_ACTION.size, height: SCROLL_ACTION.size, borderRadius: SCROLL_ACTION.size / 2, borderWidth: HAIRLINE, borderColor: colors.border, backgroundColor: colors.surface0, alignItems: "center", justifyContent: "center", ...(Platform.OS === "web" ? { boxShadow: "0 3px 10px rgba(0, 0, 0, 0.2)" } : { elevation: 8, shadowColor: "#000", shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 4 } }) }}>
+    <Icon name="ArrowDownToLine" size={22} color={colors.foreground} />
+  </ActionPressable>;
+}

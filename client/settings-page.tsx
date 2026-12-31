@@ -1,25 +1,29 @@
 import { useHomeDirectory } from "./state/home-directory";
 import { UPDATE_INDICATOR_COLOR } from "./ui/update-indicator";
 import { useRpc } from "./debug/use-rpc";
-import { updateCheckRpc } from "../shared/update-check";
+import { hasUpdate, updateCheckRpc, versionAccessWatch } from "../shared/update-check";
 import { hasAgentUpdate, type AgentUpdate } from "../shared/agent-updates";
 import { TimelineTranslationSettings } from "./translation/settings";
 import { clearTranslationSettingsTarget, translationSettingsTarget } from "./translation/navigation";
 import { useAgentUpdates } from "./agent-updates";
-import { recordPluginUpdate, useKnownPluginUpdate } from "./tasks/board/update-indicator";
+import { recordPluginUpdate } from "./tasks/board/update-indicator";
+import { subscribeBoardAccess } from "./tasks/board/access";
 import { openTerminalRpc, updateCommand } from "../shared/open-terminal";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ViewStyle } from "react-native";
 import { copyText, Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { DETAILS_ZOOM_DEFAULT, DETAILS_ZOOM_MIN, DETAILS_ZOOM_MAX, DETAILS_ZOOM_STEP, PASS_THROUGH_TOOLS_MAX_LENGTH, clampDetailsZoom } from "../shared/preferences-settings";
-import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useSubscription, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { codeSurface, itemRootFont } from "./components/host-font-escape";
 import { radiusV2, space, buildThemeTokens, inlineCodeColor, type ExtendedThemeTokens } from "./components/theme-tokens";
 import { ensureEmbeddedFonts } from "./components/embed-fonts";
 import { pluginRoot } from "./components/focus-ring";
 import { MarkdownView } from "./components/markdown/markdown-view";
 import { useHostAppearance } from "./ui/tokens/host-appearance-shim";
-import { useHostLanguageVersion } from "./i18n/host-language";
+import { getActiveLocales, useHostLanguageVersion } from "./i18n/host-language";
+import { HostLocaleSdkBridge } from "./i18n/sdk-bridge";
+import { clearLanguageSwitchError, getRemoteLocaleMessage, requestLanguageSwitch, useI18nSnapshot } from "./i18n/loader";
+import { BCP47_LOCALE, LOCALE_NATIVE_NAMES, formatLanguageOptionLabel, type SupportedLocale } from "../shared/i18n";
 import { surfaceProps } from "./components/view-props";
 import {
   ACCENT_PRESETS,
@@ -56,7 +60,8 @@ import { SettingsPreview } from "./settings-preview";
 import { selectionCodeText } from "./components/selection-actions";
 import { CommandBand } from "./ui/command-band";
 import { SelectableSpan, SelectableText } from "./ui/prose-text";
-import { Group, PHONE_PREVIEW_WIDTH, PlainButton, ResetRow, Section, SectionNote, Segmented, SettingsTips, SettingRow, Toggle, controlStyles, settingsTextStyle, type PageLook } from "./settings-controls";
+import { Group, PHONE_PREVIEW_WIDTH, PlainButton, ResetRow, RowNotice, Section, SectionNote, Segmented, SettingsTips, SettingRow, Toggle, controlStyles, settingsTextStyle, type PageLook } from "./settings-controls";
+import { SelectChevron } from "./settings-select";
 import { FileOpenChoices } from "./settings-file-open";
 import { installedEditorsRpc } from "../shared/file-rpc";
 import { FILE_OPEN_APPS, type FileOpenApp } from "../shared/file-open-apps";
@@ -68,7 +73,8 @@ import { SETTINGS_STRINGS, type SettingsStrings } from "./i18n/settings-page-str
 import { describeMonoSource } from "./settings-mono-source";
 import { ProviderLogo, providerBrand } from "./components/provider-logo";
 import { tildePath } from "./tasks/cards/format";
-import { releaseNotesMarkdown } from "./release-notes";
+import { ReleaseDetailsButton } from "./release-details";
+import { releaseNotesBody, releaseNotesMarkdown } from "./release-notes";
 import { selectionColorProps } from "./components/text-selection";
 
 /** What the settings page says about the daemon store, or null when all is well. */
@@ -607,43 +613,53 @@ function useInstalledFileOpenApps(): readonly FileOpenApp[] | null {
 
 function useVersionCheck(hostId: string) {
   const check = useRpc(updateCheckRpc);
+  const [attempt, setAttempt] = useState(0);
+  const { status } = useSubscription(versionAccessWatch, { attempt }, () => {});
+  const live = status === "live";
   const [state, setState] = useState<Awaited<ReturnType<typeof check>> | { state: "starting" }>({ state: "idle" });
-  const started = useRef(false);
-  useEffect(() => {
-    let active = true;
-    void check({ action: "status" }).then((result) => {
-      if (!active || started.current) return;
-      recordPluginUpdate(hostId, result);
-      setState(result);
-    }).catch(() => { if (active && !started.current) setState({ state: "failed" }); });
-    return () => { active = false; };
-  }, [check, hostId]);
-  useEffect(() => {
-    if (state.state === "starting") return;
-    let active = true;
-    const timer = setTimeout(() => {
-      void check({ action: "status" }).then((result) => {
-        if (active) { recordPluginUpdate(hostId, result); setState(result); }
-      }).catch(() => { if (active) setState({ state: "failed" }); });
-    }, state.state === "checking" ? 2000 : 30_000);
-    return () => { active = false; clearTimeout(timer); };
-  }, [check, state, hostId]);
-  async function run() {
-    started.current = true;
-    setState({ state: "starting" });
+  const request = useRef(0);
+  const load = React.useCallback(async (action: "status" | "check" | "retry") => {
+    const id = ++request.current;
     try {
-      if (state.state === "failed") {
-        const previous = await check({ action: "status" });
-        if (previous.state === "checking" || previous.state === "done") {
-          recordPluginUpdate(hostId, previous);
-          return setState(previous);
-        }
+      let result = await check({ action: action === "retry" ? "status" : action });
+      if (id !== request.current) return;
+      if (action === "retry" && result.state !== "checking" && result.state !== "done") {
+        result = await check({ action: "check" });
+        if (id !== request.current) return;
       }
-      const result = await check({ action: "check" });
       recordPluginUpdate(hostId, result);
       setState(result);
+    } catch {
+      if (id === request.current) setState({ state: "failed" });
     }
-    catch { setState({ state: "failed" }); }
+  }, [check, hostId]);
+  React.useLayoutEffect(() => {
+    if (!live) {
+      setState((previous) => previous.state === "idle" && status === "connecting" ? previous : { state: "failed" });
+      return;
+    }
+    setState({ state: "idle" });
+    void load("status");
+    return () => { request.current++; };
+  }, [live, status, load]);
+  useEffect(() => {
+    if (status === "connecting" || live) return;
+    // Workspace readers can get an earlier hint. Managers without workspace
+    // access can only retry once the host has closed the subscription.
+    const retry = () => setAttempt((value) => value + 1);
+    const unsubscribe = subscribeBoardAccess((phase) => { if (phase === "invalidated") retry(); });
+    const timer = setTimeout(retry, 15_000);
+    return () => { unsubscribe(); clearTimeout(timer); };
+  }, [status, live, attempt]);
+  useEffect(() => {
+    if (!live || state.state === "starting") return;
+    const timer = setTimeout(() => void load("status"), state.state === "checking" ? 2000 : 30_000);
+    return () => clearTimeout(timer);
+  }, [load, state, live]);
+  function run() {
+    if (!live) return setAttempt((value) => value + 1);
+    setState({ state: "starting" });
+    return load(state.state === "failed" ? "retry" : "check");
   }
   return { state, run };
 }
@@ -651,7 +667,7 @@ function useVersionCheck(hostId: string) {
 function VersionResult({ state, look, language, updateAvailable }: {
   state: Extract<ReturnType<typeof useVersionCheck>["state"], { state: "done" }>;
   look: PageLook;
-  language: "en" | "zh";
+  language: SupportedLocale;
   updateAvailable: boolean;
 }) {
   const { t, tokens } = look;
@@ -669,7 +685,7 @@ function VersionResult({ state, look, language, updateAvailable }: {
     </View>)}</View>
     <View style={{ gap: 2, marginTop: space.xs }}>
       <Text style={[labelStyle, { color: tokens.foreground, fontWeight: updateAvailable ? "500" : "400" }]}>{state.matches ? t.versionUpToDate : updateAvailable ? t.versionNewAvailable : t.versionAvailable}</Text>
-      <Text style={labelStyle}>{t.versionChecked(new Date(state.checkedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US", { year: new Date(state.checkedAt).getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }))}</Text>
+      <Text style={labelStyle}>{t.versionChecked(new Date(state.checkedAt).toLocaleString(BCP47_LOCALE[language] ?? "en-US", { year: new Date(state.checkedAt).getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }))}</Text>
       {state.versions.status === "unavailable" ? <Text style={labelStyle}>{t.versionMapUnavailable}</Text> : null}
       {state.versions.status === "available" && (state.versions.current === null || state.versions.latest === null || state.versions.currentBuild === null || state.versions.latestBuild === null) ? <Text style={labelStyle}>{t.versionUnmapped}</Text> : null}
     </View>
@@ -770,13 +786,13 @@ function AgentVersionSection({ look, agents, host }: { look: PageLook; agents: R
   </View>;
 }
 
-function VersionSection({ look, language, version, performanceLog, autoUpdateCheck, native, agents, host, knownUpdate }: { look: PageLook; language: "en" | "zh"; version: ReturnType<typeof useVersionCheck>; performanceLog: boolean; autoUpdateCheck: boolean; native: boolean; agents: ReturnType<typeof useAgentUpdates>; host: PluginSurfaceProps["host"]; knownUpdate: boolean }) {
+function VersionSection({ look, language, version, performanceLog, autoUpdateCheck, native, agents, host }: { look: PageLook; language: SupportedLocale; version: ReturnType<typeof useVersionCheck>; performanceLog: boolean; autoUpdateCheck: boolean; native: boolean; agents: ReturnType<typeof useAgentUpdates>; host: PluginSurfaceProps["host"] }) {
   const { state, run } = version;
   const { copied, copy } = useCopy();
   const openTerminal = useRpc(openTerminalRpc);
   const [terminalStatus, setTerminalStatus] = useState<"idle" | "opening" | "opened" | "unsupported" | "failed" | "copyFailed">("idle");
   const t = look.t;
-  const updateAvailable = knownUpdate;
+  const updateAvailable = state.state === "done" && !state.matches && hasUpdate(state);
   const orderUnknown = state.state === "done" && !state.matches && (state.versions.status === "unavailable" || state.versions.current === null || state.versions.latest === null || state.versions.currentBuild === null || state.versions.latestBuild === null);
   const command = state.state === "done" ? updateCommand() : "";
   async function goToUpdate() {
@@ -798,7 +814,7 @@ function VersionSection({ look, language, version, performanceLog, autoUpdateChe
     <SettingRow title={t.versionAutoCheck} description={t.versionAutoCheckDescription} first look={look}
       control={<Toggle value={autoUpdateCheck} onChange={(autoUpdateCheck) => updateEnhancerPreferences({ autoUpdateCheck })} label={t.versionAutoCheck} look={look} />} />
     <SettingRow title={t.versionInfo} description={description} look={look}
-      control={<PlainButton label={state.state === "checking" || state.state === "starting" ? t.versionChecking : t.versionCheck} updateBadge={updateAvailable} disabled={state.state === "checking" || state.state === "starting"} loading={state.state === "checking" || state.state === "starting"} onPress={() => { void run(); }} look={look} />} />
+      control={<PlainButton label={state.state === "checking" || state.state === "starting" ? t.versionChecking : t.versionCheck} disabled={state.state === "checking" || state.state === "starting"} loading={state.state === "checking" || state.state === "starting"} onPress={() => { void run(); }} look={look} />} />
     <SettingRow title={t.performanceLog} description={t.performanceLogDescription} look={look}
       control={<Toggle value={performanceLog} onChange={(performanceLog) => updateEnhancerPreferences({ performanceLog })} label={t.performanceLog} look={look} />} />
   </Section>
@@ -826,7 +842,8 @@ function VersionSection({ look, language, version, performanceLog, autoUpdateChe
       {state.notes.status === "available"
         ? <View style={{ gap: space.lg }}>
             {state.notes.releases.map((release) => <View key={release.version} testID={`release-notes-${release.version}`}>
-              <MarkdownView text={releaseNotesMarkdown(release, language)} tokens={look.tokens} variant="document" compact={look.compact} blockSelection={false} />
+              {release.details ? <ReleaseDetailsButton version={release.version} details={release.details} language={language} colors={look.tokens} /> : null}
+              <MarkdownView text={release.details ? releaseNotesBody(release, language) : releaseNotesMarkdown(release, language)} tokens={look.tokens} variant="document" compact={look.compact} blockSelection={false} />
             </View>)}
           </View>
         : <Text style={[styles.rowNote, settingsTextStyle(look.tokens, -1), { color: look.tokens.foregroundMuted, fontFamily: look.tokens.fontUi }]}>
@@ -846,16 +863,20 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
   const [translationTarget] = useState(translationSettingsTarget);
   useEffect(() => { if (translationTarget) clearTranslationSettingsTarget(); }, [translationTarget]);
   const version = useVersionCheck(host.id);
-  const knownUpdate = useKnownPluginUpdate(host.id);
   const agents = useAgentUpdates(host.id);
-  const updateAvailable = knownUpdate || hasAgentUpdate(agents.state);
+  const updateAvailable = hasAgentUpdate(agents.state);
   // The settings screen reads (and, through the store, saves) the daemon
   // record itself, so it works with no chat open.
   const sync = usePreferenceSettings();
   const installedEditors = useInstalledFileOpenApps();
   // "Follow Paseo" on iOS and Android learns the host's language a turn later.
   useHostLanguageVersion();
-  const t = SETTINGS_STRINGS[resolveLanguage(preferences.language)];
+  const i18nSnapshot = useI18nSnapshot();
+  const activeUiLocale = i18nSnapshot.resolvedLocale;
+  const activeLocales = getActiveLocales();
+  const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
+  const [failedLanguageTarget, setFailedLanguageTarget] = useState<SettingsLanguagePreference | null>(null);
+  const t = SETTINGS_STRINGS[activeUiLocale];
   const hint = storageHint(sync, t);
   const platform =
     layout?.platform ?? (Platform.OS === "ios" || Platform.OS === "android" ? Platform.OS : "web");
@@ -928,19 +949,128 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
         <SettingRow
           title={t.languageTitle}
           description={<SettingsTips items={t.languageTips} look={look} />}
-          control={
-            <Segmented<SettingsLanguagePreference>
-              label={t.languageTitle}
-              value={preferences.language}
-              options={[
-                { value: "system", label: t.languageSystem },
-                { value: "en", label: t.languageEnglish },
-                { value: "zh", label: t.languageChinese },
-              ]}
-              onChange={(language) => updateEnhancerPreferences({ language })}
-              look={look}
-            />
-          }
+          control={(() => {
+            const useCompactSegmented = activeLocales.length <= 2;
+            const options: Array<{ value: SettingsLanguagePreference; label: string }> = [
+              { value: "system", label: t.languageSystem },
+              ...activeLocales.map((locale) => ({
+                value: locale as SettingsLanguagePreference,
+                // Keep 3-item segmented labels concise; use full "Native - Active" in the expandable picker.
+                label: useCompactSegmented ? LOCALE_NATIVE_NAMES[locale] : formatLanguageOptionLabel(locale, activeUiLocale),
+              })),
+            ];
+            const handleSelect = (next: SettingsLanguagePreference) => {
+              setLanguageMenuOpen(false);
+              setFailedLanguageTarget(null);
+              void requestLanguageSwitch(next).then((ok) => {
+                if (!ok) setFailedLanguageTarget(next);
+              });
+            };
+            const selectedOption = options.find((opt) => opt.value === preferences.language) ?? options[0]!;
+            const pendingName = i18nSnapshot.pendingLocale ? LOCALE_NATIVE_NAMES[i18nSnapshot.pendingLocale] : null;
+            return (
+              <View style={{ gap: space.xs, width: look.compact ? "100%" : 320, maxWidth: "100%" }}>
+                {options.length <= 3 ? (
+                  <Segmented<SettingsLanguagePreference>
+                    label={t.languageTitle}
+                    value={preferences.language}
+                    options={options}
+                    onChange={handleSelect}
+                    look={look}
+                  />
+                ) : (
+                  <View style={{ gap: space.xs }}>
+                    <Pressable
+                      testID="language-picker-trigger"
+                      accessibilityRole="button"
+                      accessibilityLabel={t.languageTitle}
+                      accessibilityState={{ expanded: languageMenuOpen }}
+                      onPress={() => setLanguageMenuOpen((open) => !open)}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        paddingHorizontal: space.md,
+                        paddingVertical: space.sm,
+                        borderRadius: radiusV2.card,
+                        borderWidth: 1,
+                        borderColor: tokens.v2.border,
+                        backgroundColor: tokens.surface0,
+                      }}
+                    >
+                      <Text style={[settingsTextStyle(tokens), { color: tokens.foreground, fontFamily: tokens.fontUi }]}>
+                        {selectedOption.label}
+                      </Text>
+                      <SelectChevron open={languageMenuOpen} look={look} />
+                    </Pressable>
+                    {languageMenuOpen ? (
+                      <View
+                        testID="language-picker-list"
+                        accessibilityRole="radiogroup"
+                        accessibilityLabel={t.languageTitle}
+                        style={{
+                          borderRadius: radiusV2.card,
+                          borderWidth: 1,
+                          borderColor: tokens.v2.border,
+                          backgroundColor: tokens.surface0,
+                          overflow: "hidden",
+                        }}
+                      >
+                        {options.map((opt, idx) => {
+                          const checked = opt.value === preferences.language;
+                          return (
+                            <Pressable
+                              key={opt.value}
+                              testID={`language-option-${opt.value}`}
+                              accessibilityRole="radio"
+                              accessibilityState={{ checked }}
+                              onPress={() => handleSelect(opt.value)}
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                paddingHorizontal: space.md,
+                                paddingVertical: space.sm,
+                                borderTopWidth: idx === 0 ? 0 : 1,
+                                borderTopColor: tokens.v2.borderSubtle,
+                                backgroundColor: checked ? tokens.v2.surface2 : "transparent",
+                              }}
+                            >
+                              <Text style={[settingsTextStyle(tokens), { color: checked ? tokens.accent : tokens.foreground, fontWeight: checked ? "500" : "400", fontFamily: tokens.fontUi }]}>
+                                {opt.label}
+                              </Text>
+                              {checked ? <Text style={[settingsTextStyle(tokens, -1), { color: tokens.accent }]}>✓</Text> : null}
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ) : null}
+                  </View>
+                )}
+                {pendingName ? (
+                  <RowNotice
+                    look={look}
+                    text={getRemoteLocaleMessage(activeUiLocale, "core.languageLoading", { language: pendingName }) ?? (activeUiLocale === "zh" ? `正在加载 ${pendingName}…` : `Loading ${pendingName}…`)}
+                  />
+                ) : null}
+                {i18nSnapshot.pendingError ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
+                    <RowNotice look={look} tone="warning" alert text={i18nSnapshot.pendingError} />
+                    {failedLanguageTarget ? (
+                      <PlainButton
+                        label={getRemoteLocaleMessage(activeUiLocale, "core.languageRetry") ?? (activeUiLocale === "zh" ? "重试" : "Retry")}
+                        onPress={() => {
+                          clearLanguageSwitchError();
+                          handleSelect(failedLanguageTarget);
+                        }}
+                        look={look}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            );
+          })()}
           look={look}
           stacked
         />
@@ -1411,6 +1541,7 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
       style={[styles.container, compact ? styles.pageInset : null, { backgroundColor: tokens.v2.surface0 }]}
     >
+      <HostLocaleSdkBridge />
       <View style={compact ? null : styles.introDesktop}>
         <View style={tab === "display" ? styles.tabs : null}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -1458,7 +1589,7 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
 
       {tab === "display" && translationTarget ? <TimelineTranslationSettings look={look} /> : null}
       {tab === "version" ? (
-        <VersionSection key={host.id} look={look} language={resolveLanguage(preferences.language)} version={version} performanceLog={preferences.performanceLog} autoUpdateCheck={preferences.autoUpdateCheck} native={native} agents={agents} host={host} knownUpdate={knownUpdate} />
+        <VersionSection key={host.id} look={look} language={activeUiLocale} version={version} performanceLog={preferences.performanceLog} autoUpdateCheck={preferences.autoUpdateCheck} native={native} agents={agents} host={host} />
       ) : tab === "tasks" ? (
         <TasksSettingsPanel look={look} theme={theme} side={side} hostId={host?.id} layout={{ compact, platform }} />
       ) : side ? (
