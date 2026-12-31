@@ -496,12 +496,12 @@ export function DesktopBoard(props: {
       if (!preview) setFocus(null);
       const subParent = card.subagent ? card.parent?.id ?? "" : null;
       const now = latest.current;
-      dispatch({ type: "click", id: card.id, host: hostKeyOf(card), parent, subagentParentId: subParent,
-        chatRequest: chatRequest(now.live, card, preview) });
+      const request = chatRequest(now.live, card, preview);
+      dispatch({ type: "click", id: card.id, host: hostKeyOf(card), parent, subagentParentId: subParent, chatRequest: request });
       if (!now.open) setShown("card");
       if (!now.narrow && now.preferred) return;
       if (sheetModeRef.current) {
-        if (touch && !now.open) setDetent("full");
+        if (request || (touch && !now.open)) setDetent("full");
         // The sheet covers the lanes' lower part: the card's list brings it to the top, above the sheet.
         const location = findCard(now.board.lanes, card.id, hostKeyOf(card), subParent);
         if (location) setTimeout(() => scrollTo(location.lane, location.index, 0.05), 80);

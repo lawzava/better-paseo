@@ -2789,6 +2789,72 @@ describe("Tasks board, desktop", () => {
     },
   );
 
+  it.each(["web", "ios", "android"] as const)("opens narrow %s chat at full height and keeps the composer in the visible sheet after shrinking", async (os) => {
+    host.settings = { ...STOCK_SETTINGS, enabled: true };
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    const timings = holdTimings();
+    try {
+      await act(async () => { renderer = TestRenderer.create(screen(false)); });
+      layOut(600);
+      const select = () => {
+        const row = cards().find((node) => node.props.card.id === "sample-running")!;
+        return act(async () => row.props.onSelect(row.props.card));
+      };
+      const chatRoom = () => hostsById("sheet-scroll-room").find((room) =>
+        room.findAll((node) => typeof node.type === "string" && node.props.testID === "detail-chat").length > 0);
+      await select();
+      mountFrames();
+      timings.finish(timings.slide().at(-1)!);
+      expect(liveNumber(timings.sheetValue())).toBe(0);
+      expect(chatRoom()?.props.style.marginBottom).toBe(0);
+      act(() => hostsById("board-sheet-handle")[0]!.props.onPress());
+      timings.finish(timings.sheet().at(-1)!);
+      const hidden = liveNumber(timings.sheetValue());
+      expect(hidden).toBeGreaterThan(0);
+      if (os === "web") expect(hidden).toBe(328);
+      expect(chatRoom()?.props.style.marginBottom).toBe(hidden);
+      await select();
+      expect(liveNumber(timings.sheetValue())).toBe(0);
+      expect(chatRoom()?.props.style.marginBottom).toBe(0);
+      if (os === "web") {
+        const close = hostsById("detail-chat-close");
+        expect(close).toHaveLength(1);
+        await act(async () => close[0]!.props.onPress());
+        timings.finish(timings.slide().at(-1)!);
+        expect(hostsById("detail-chat")).toHaveLength(0);
+        expect(hostsById("board-sheet")).toHaveLength(0);
+      }
+    } finally {
+      timings.restore();
+    }
+  });
+
+  it("keeps a narrow web keyboard preview in the half-height summary until a card click", async () => {
+    host.settings = { ...STOCK_SETTINGS, enabled: true };
+    const timings = holdTimings();
+    try {
+      const { focus, key } = renderFocusBoard();
+      layOut(600);
+      focus("sample-running");
+      expect(key(" ").defaultPrevented).toBe(true);
+      mountFrames();
+      timings.finish(timings.slide().at(-1)!);
+      expect(hostsById("detail-chat")).toHaveLength(0);
+      expect(hostsById("detail-title")).toHaveLength(1);
+      expect(liveNumber(timings.sheetValue())).toBe(328);
+      const row = cards().find((node) => node.props.card.id === "sample-running")!;
+      await act(async () => row.props.onSelect(row.props.card));
+      expect(hostsById("detail-chat")[0]?.props.agentId).toBe("sample-running");
+      expect(liveNumber(timings.sheetValue())).toBe(0);
+      expect(openAgent).not.toHaveBeenCalled();
+    } finally {
+      act(() => renderer?.unmount());
+      renderer = undefined;
+      vi.unstubAllGlobals();
+      timings.restore();
+    }
+  });
+
   it("keeps phone jumps, back and steps in the summary with chat first enabled", async () => {
     host.settings = { ...STOCK_SETTINGS, enabled: true };
     await act(async () => { renderer = TestRenderer.create(screen(true)); });
